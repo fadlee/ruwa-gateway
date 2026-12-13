@@ -34,11 +34,12 @@ docker run -d --name ruwa -p 3000:3000 -v ruwa-data:/data \
 
 ## Rilis
 
-Binary statis (musl, SQLite tertanam) untuk `amd64` dan `arm64` serta image multi-arch di GHCR dibuat
-oleh `.github/workflows/release.yml` saat tag `vX.Y.Z` di-push (harus sama dengan `version` di
+Arsip binary mengikuti struktur & arsitektur GOWA (`ruwa-gateway_<ver>_<os>_<arch>.zip` + `checksums.txt`)
+untuk `linux` (`amd64`, `arm64`, `armv7`, `386`, statis musl dengan SQLite tertanam), `darwin` (`amd64`, `arm64`),
+dan `windows` (`amd64`, `386`), serta image Docker multi-arch (`linux/amd64`, `linux/arm64`, `linux/arm/v7`) di GHCR.
+Workflow `.github/workflows/release.yml` berjalan otomatis saat tag `vX.Y.Z` di-push (harus sama dengan `version` di
 `Cargo.toml`). Build manual dari source: `cargo build --release --features bundled`; tanpa fitur
-`bundled` binary menaut ke `libsqlite3` sistem. Monitoring: `GET /app/metrics` (memori proses/container,
-ukuran `statics/media` dan `storages`, ruang disk, jumlah device).
+`bundled` binary menaut ke `libsqlite3` sistem. Monitoring: `GET /app/metrics` & `GET /metrics` (Prometheus).
 
 ## Dokumen
 

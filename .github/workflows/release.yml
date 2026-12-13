@@ -1,8 +1,10 @@
 name: Release
 
 # Push a tag `vX.Y.Z` (must match `version` in Cargo.toml) to publish:
-#   - GitHub release with ruwa-gateway-<tag>-<arch>-linux-musl.tar.gz + SHA256SUMS
-#   - multi-arch (amd64, arm64) image ghcr.io/<owner>/<repo>
+#   - GitHub release with GOWA-style archives:
+#       ruwa-gateway_<ver>_<os>_<arch>.zip + checksums.txt
+#     for linux (amd64, arm64, armv7, 386), darwin (amd64, arm64), windows (amd64, 386)
+#   - multi-arch (linux/amd64, linux/arm64, linux/arm/v7) image ghcr.io/<owner>/<repo>
 # Run it by hand (workflow_dispatch) to rehearse the build without publishing.
 
 on:
@@ -32,48 +34,143 @@ jobs:
           fi
 
   binaries:
-    name: build ${{ matrix.arch }}
+    name: build ${{ matrix.os }}_${{ matrix.arch }}
     needs: version
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: amd64
+          - os: linux
+            arch: amd64
             runner: ubuntu-24.04
             target: x86_64-unknown-linux-musl
-          - arch: arm64
+            build: cargo
+            docker: true
+          - os: linux
+            arch: arm64
             runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
+            build: cargo
+            docker: true
+          - os: linux
+            arch: armv7
+            runner: ubuntu-24.04
+            target: armv7-unknown-linux-musleabihf
+            build: zigbuild
+            docker: true
+          - os: linux
+            arch: "386"
+            runner: ubuntu-24.04
+            target: i686-unknown-linux-musl
+            build: zigbuild
+            docker: false
+          - os: darwin
+            arch: amd64
+            runner: macos-15
+            target: x86_64-apple-darwin
+            build: cargo
+            docker: false
+          - os: darwin
+            arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            build: cargo
+            docker: false
+          - os: windows
+            arch: amd64
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            build: cargo
+            docker: false
+          - os: windows
+            arch: "386"
+            runner: windows-2022
+            target: i686-pc-windows-msvc
+            build: cargo
+            docker: false
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Install Linux musl tools
+        if: matrix.os == 'linux' && matrix.build == 'cargo'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools zip
+
+      - name: Install zip (Linux zigbuild)
+        if: matrix.os == 'linux' && matrix.build == 'zigbuild'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zip
+
+      - uses: mlugg/setup-zig@v2
+        if: matrix.build == 'zigbuild'
+        with:
+          version: 0.14.1
+
+      - uses: taiki-e/install-action@cargo-zigbuild
+        if: matrix.build == 'zigbuild'
+
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.97"
           targets: ${{ matrix.target }}
+
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
-      - run: cargo build --release --locked --features bundled --target ${{ matrix.target }}
-      - name: Package
+
+      - name: Build (cargo)
+        if: matrix.build == 'cargo'
+        run: cargo build --release --locked --features bundled --target ${{ matrix.target }}
+
+      - name: Build (cargo-zigbuild)
+        if: matrix.build == 'zigbuild'
+        run: cargo zigbuild --release --locked --features bundled --target ${{ matrix.target }}
+
+      - name: Package (Unix)
+        if: matrix.os != 'windows'
+        shell: bash
         run: |
-          name="ruwa-gateway-v${{ needs.version.outputs.version }}-${{ matrix.arch }}-linux-musl"
-          mkdir -p "dist/$name" "out/${{ matrix.arch }}"
-          cp "target/${{ matrix.target }}/release/ruwa-gateway" "dist/$name/"
-          cp README.md "dist/$name/"
-          [ ! -f LICENSE ] || cp LICENSE "dist/$name/"
-          tar -C dist -czf "$name.tar.gz" "$name"
-          cp "target/${{ matrix.target }}/release/ruwa-gateway" "out/${{ matrix.arch }}/"
-          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          ver="${{ needs.version.outputs.version }}"
+          archive="ruwa-gateway_${ver}_${{ matrix.os }}_${{ matrix.arch }}.zip"
+          stage="dist_pkg"
+          mkdir -p "$stage"
+          cp "target/${{ matrix.target }}/release/ruwa-gateway" "$stage/"
+          cp README.md "$stage/"
+          [ ! -f LICENSE ] || cp LICENSE "$stage/"
+          (cd "$stage" && zip -9 "../$archive" *)
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$archive" > "$archive.sha256"
+          else
+            shasum -a 256 "$archive" > "$archive.sha256"
+          fi
+          if [ "${{ matrix.docker }}" = "true" ]; then
+            mkdir -p "out/${{ matrix.arch }}"
+            cp "target/${{ matrix.target }}/release/ruwa-gateway" "out/${{ matrix.arch }}/"
+          fi
+
+      - name: Package (Windows)
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.version.outputs.version }}"
+          $archive = "ruwa-gateway_${ver}_${{ matrix.os }}_${{ matrix.arch }}.zip"
+          $stage = "dist_pkg"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/ruwa-gateway.exe" "$stage/"
+          Copy-Item "README.md" "$stage/"
+          if (Test-Path "LICENSE") { Copy-Item "LICENSE" "$stage/" }
+          Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
+          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+          "$hash  $archive" | Out-File -Encoding ascii -NoNewline "$archive.sha256"
+          "`n" | Out-File -Encoding ascii -Append -NoNewline "$archive.sha256"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: binary-${{ matrix.arch }}
+          name: binary-${{ matrix.os }}-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            ruwa-gateway-*.tar.gz
-            ruwa-gateway-*.tar.gz.sha256
-            out/${{ matrix.arch }}/ruwa-gateway
+            ruwa-gateway_*.zip
+            ruwa-gateway_*.zip.sha256
+            out/
 
   docker:
     name: docker image
@@ -86,15 +183,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: binary-*
+          pattern: binary-linux-*
           merge-multiple: true
       - name: Lay out binaries for the Dockerfile
         run: |
           mkdir -p dist
-          cp -r out/amd64 out/arm64 dist/
+          cp -r out/amd64 out/arm64 out/armv7 dist/
           chmod +x dist/*/ruwa-gateway
       - uses: docker/setup-qemu-action@v3
-        # Only needed to run the final `apk add` layer for arm64; nothing is compiled under emulation.
+        # Only needed to run the final `apk add` layer for arm64/armv7; nothing is compiled under emulation.
       - uses: docker/setup-buildx-action@v3
       # `latest` only for stable tags; pre-releases (vX.Y.Z-rc.N) keep their own tag.
       - id: meta
@@ -116,7 +213,7 @@ jobs:
         with:
           context: .
           target: prebuilt
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
           push: ${{ github.ref_type == 'tag' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -136,7 +233,7 @@ jobs:
           pattern: binary-*
           merge-multiple: true
       - name: Checksums
-        run: cat ruwa-gateway-*.tar.gz.sha256 > SHA256SUMS
+        run: LC_ALL=C sort -k2 ruwa-gateway_*.zip.sha256 > checksums.txt
       - name: Publish
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -146,4 +243,4 @@ jobs:
           [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease="--prerelease"
           gh release create "$GITHUB_REF_NAME" \
             --title "$GITHUB_REF_NAME" --generate-notes $prerelease \
-            ruwa-gateway-*.tar.gz SHA256SUMS
+            ruwa-gateway_*.zip checksums.txt

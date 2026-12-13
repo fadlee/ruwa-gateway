@@ -53,7 +53,8 @@ CMD ["rest"]
 # --- Final: prebuilt per-architecture binary (release workflow) ---
 FROM runtime AS prebuilt
 ARG TARGETARCH
-COPY dist/${TARGETARCH}/ruwa-gateway /usr/local/bin/ruwa-gateway
+ARG TARGETVARIANT
+COPY dist/${TARGETARCH}${TARGETVARIANT}/ruwa-gateway /usr/local/bin/ruwa-gateway
 
 # --- Final: compiled here (last stage = default target) ---
 FROM runtime AS source

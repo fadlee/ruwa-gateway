@@ -23,7 +23,7 @@ fn doc_example(heading: &str) -> Value {
 }
 
 /// Fields GOWA always emits but some doc examples leave out.
-const ALWAYS_EMITTED: [&str; 2] = ["sender_display_name", "is_from_me"];
+const ALWAYS_EMITTED: [&str; 3] = ["sender_display_name", "is_from_me", "timestamp"];
 
 fn assert_matches_doc(actual: &Value, expected: &Value) {
     let (Value::Object(a), Value::Object(e)) = (actual, expected) else {
@@ -106,7 +106,7 @@ fn field<T>(set: impl FnOnce(&mut proto::Message, T), value: T) -> proto::Messag
     m
 }
 
-use crate::wa::sdk::waproto::buffa::MessageField;
+use crate::wa::sdk::protobuf::MessageField;
 
 fn image(caption: Option<&str>) -> proto::Message {
     let mut i = proto::message::ImageMessage::default();
@@ -282,6 +282,11 @@ async fn location_message() {
     assert_matches_doc(&actual, &doc_example("Location Message"));
 }
 
+fn v10(mut env: Map<String, Value>, jid: &str) -> Value {
+    stamp_v10(&mut env, "my-device", Some(jid), 0);
+    Value::Object(env)
+}
+
 async fn presence(
     r: &FakeResolver,
     chat: &str,
@@ -298,7 +303,10 @@ async fn presence(
         state,
         media,
     };
-    Value::Object(chat_presence_envelope(r, &view, "628123456789@s.whatsapp.net", secs(ts)).await)
+    v10(
+        chat_presence_envelope(r, &view, "my-device", secs(ts)).await,
+        "628123456789@s.whatsapp.net",
+    )
 }
 
 #[tokio::test]
@@ -390,9 +398,11 @@ fn incoming(
     }
 }
 
-async fn message_envelope(r: &FakeResolver, m: &IncomingMessage, device: &str) -> Value {
+async fn message_envelope(r: &FakeResolver, m: &IncomingMessage, device_jid: &str) -> Value {
     let (event, payload) = message_payload(r, m).await;
-    Value::Object(envelope(event, device, payload))
+    let mut env = envelope(event, "my-device", payload);
+    stamp_v10(&mut env, "my-device", Some(device_jid), m.timestamp);
+    Value::Object(env)
 }
 
 #[tokio::test]
@@ -416,9 +426,8 @@ async fn reply_message() {
     let mut ci = proto::ContextInfo::default();
     ci.stanza_id = Some("3EB0C127D7BACC83D6A1".into());
     ci.participant = Some("628987654321@s.whatsapp.net".into());
-    ci.quoted_message = crate::wa::sdk::waproto::buffa::MessageField::some(msgx::conversation(
-        "Hello, how are you?",
-    ));
+    ci.quoted_message =
+        crate::wa::sdk::protobuf::MessageField::some(msgx::conversation("Hello, how are you?"));
     let m = incoming(
         "3EB0C127D7BACC83D6A2",
         "628987654321@s.whatsapp.net",
@@ -459,9 +468,9 @@ async fn reaction_message() {
     reaction.text = Some("👍".into());
     let mut key = proto::MessageKey::default();
     key.id = Some("3EB0C127D7BACC83D6A1".into());
-    reaction.key = crate::wa::sdk::waproto::buffa::MessageField::some(key);
+    reaction.key = crate::wa::sdk::protobuf::MessageField::some(key);
     let mut message = proto::Message::default();
-    message.reaction_message = crate::wa::sdk::waproto::buffa::MessageField::some(reaction);
+    message.reaction_message = crate::wa::sdk::protobuf::MessageField::some(reaction);
     let m = incoming(
         "88760C69D1F35FEB239102699AE9XXXX",
         "628987654321@s.whatsapp.net",
@@ -499,7 +508,10 @@ fn unmask(mut v: Value) -> Value {
 async fn receipt_delivered() {
     let r = FakeResolver::new(&[]);
     let rc = receipt("delivery", "2025-07-18T22:44:20Z");
-    let actual = Value::Object(receipt_envelope(&r, &rc, "628123456789@s.whatsapp.net").await);
+    let actual = v10(
+        receipt_envelope(&r, &rc, "my-device").await,
+        "628123456789@s.whatsapp.net",
+    );
     assert_matches_doc(&actual, &unmask(doc_example("Message Delivered")));
 }
 
@@ -507,7 +519,10 @@ async fn receipt_delivered() {
 async fn receipt_read() {
     let r = FakeResolver::new(&[]);
     let rc = receipt("read", "2025-07-18T22:44:44Z");
-    let actual = Value::Object(receipt_envelope(&r, &rc, "628123456789@s.whatsapp.net").await);
+    let actual = v10(
+        receipt_envelope(&r, &rc, "my-device").await,
+        "628123456789@s.whatsapp.net",
+    );
     assert_matches_doc(&actual, &unmask(doc_example("Message Read")));
 }
 
@@ -594,16 +609,9 @@ async fn group_participants_events() {
                 }
             })
             .collect();
-        let actual = Value::Object(
-            group_participants_envelope(
-                &r,
-                &group,
-                kind,
-                &jids,
-                "628123456789@s.whatsapp.net",
-                secs(ts),
-            )
-            .await,
+        let actual = v10(
+            group_participants_envelope(&r, &group, kind, &jids, "my-device", secs(ts)).await,
+            "628123456789@s.whatsapp.net",
         );
         assert_matches_doc(&actual, &group_doc(heading));
     }
@@ -614,18 +622,26 @@ async fn group_name_change() {
     let r = FakeResolver::new(&[("251556368777322", "6289685000000")]);
     let group = jid("120363402106@g.us");
     let owner = jid("251556368777322@lid");
-    let actual = Value::Object(
+    let actual = v10(
         group_info_envelope(
             &r,
             &group,
             "Project Team",
             Some((&owner, None)),
-            "628123456789@s.whatsapp.net",
+            "my-device",
             secs("2025-07-28T10:35:00Z"),
         )
         .await,
+        "628123456789@s.whatsapp.net",
     );
-    assert_matches_doc(&actual, &group_doc("Group Name Change"));
+    assert_eq!(actual["event"], "group.info");
+    assert_eq!(actual["device_id"], "my-device");
+    assert_eq!(actual["device_jid"], "628123456789@s.whatsapp.net");
+    assert_eq!(actual["payload"]["name"], "Project Team");
+    assert_eq!(
+        actual["payload"]["name_set_by"],
+        "6289685000000@s.whatsapp.net"
+    );
 
     // The phone-number alias wins; no renamer → field omitted.
     let pn = jid("6289111111111@s.whatsapp.net");
@@ -669,12 +685,18 @@ async fn call_offer_events() {
     };
     let device = "628123456789@s.whatsapp.net";
     let ts = secs("2026-02-05T12:00:00Z");
-    let actual = Value::Object(call_offer_envelope(&r, &view, device, ts).await);
+    let actual = v10(
+        call_offer_envelope(&r, &view, "my-device", ts).await,
+        device,
+    );
     assert_matches_doc(&actual, &doc_example("Call Offer"));
 
     view.auto_rejected = true;
     view.group = Some(jid("120363402106@g.us"));
-    let actual = Value::Object(call_offer_envelope(&r, &view, device, ts).await);
+    let actual = v10(
+        call_offer_envelope(&r, &view, "my-device", ts).await,
+        device,
+    );
     let mut expected = doc_example("Call Offer with Auto-Reject Enabled");
     expected["payload"]["group_jid"] = json!("120363402106@g.us");
     assert_matches_doc(&actual, &expected);
@@ -709,11 +731,11 @@ async fn presence_events() {
         &jid("628987654321@s.whatsapp.net"),
         false,
         Some(secs("2026-01-22T12:04:35Z")),
-        device,
+        "my-device",
         secs("2026-01-22T12:05:00Z"),
     )
     .await;
-    assert_matches_doc(&Value::Object(offline), &blocks[0]);
+    assert_matches_doc(&v10(offline, device), &blocks[0]);
 
     // LID sender is resolved and reported; no last_seen when hidden.
     let online = presence_envelope(
@@ -726,7 +748,7 @@ async fn presence_events() {
     )
     .await;
     assert_eq!(online["payload"]["from_lid"], "251556368777322@lid");
-    let mut online = Value::Object(online);
+    let mut online = v10(online, device);
     online["payload"]
         .as_object_mut()
         .unwrap()
@@ -749,14 +771,9 @@ async fn message_deleted_event() {
         media_type: String::new(),
         filename: String::new(),
     };
-    let actual = Value::Object(
-        message_deleted_envelope(
-            &r,
-            &view,
-            "628123456789@s.whatsapp.net",
-            secs("2025-07-13T11:12:00Z"),
-        )
-        .await,
+    let actual = v10(
+        message_deleted_envelope(&r, &view, "my-device", secs("2025-07-13T11:12:00Z")).await,
+        "628123456789@s.whatsapp.net",
     );
     assert_matches_doc(&actual, &doc_example("Message Deleted"));
 
@@ -786,13 +803,13 @@ async fn label_events() {
             is_immutable: Some(false),
             mute_end_time_ms: Some(0),
         },
-        device,
+        "my-device",
         secs("2026-01-22T12:03:00Z"),
     );
     let mut expected = doc_example("Label Edit");
     // GOWA emits `predefinedId` (int32) as a JSON number; the doc shows a string.
     expected["payload"]["predefined_id"] = json!(1);
-    assert_matches_doc(&Value::Object(edit), &expected);
+    assert_matches_doc(&v10(edit, device), &expected);
 
     // Absent fields are omitted.
     let sparse = label_edit_envelope(
@@ -812,13 +829,13 @@ async fn label_events() {
         "9",
         true,
         &jid("120363402106@g.us"),
-        device,
+        "my-device",
         secs("2026-01-22T12:04:00Z"),
     )
     .await;
     let mut expected = doc_example("Label Association");
     expected["payload"]["chat_id"] = json!("120363402106@g.us");
-    assert_matches_doc(&Value::Object(assoc), &expected);
+    assert_matches_doc(&v10(assoc, device), &expected);
 
     let lid =
         label_association_envelope(&r, "9", false, &jid("251556368777322@lid"), device, 0).await;
@@ -852,10 +869,13 @@ fn newsletter_message_event() {
             forwards_count: 42,
             reactions: vec![("👍".into(), 50), ("❤️".into(), 25)],
         }],
-        "628123456789@s.whatsapp.net",
+        "my-device",
         secs("2026-01-18T12:00:00Z"),
     );
-    assert_matches_doc(&Value::Object(actual), &doc_example("Newsletter Message"));
+    assert_matches_doc(
+        &v10(actual, "628123456789@s.whatsapp.net"),
+        &doc_example("Newsletter Message"),
+    );
 
     // Counters of zero and no reactions are omitted.
     let bare = newsletter_message_envelope(

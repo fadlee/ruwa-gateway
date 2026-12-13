@@ -1,5 +1,12 @@
 //! Event pump: whatsapp-rust events → slot state + GOWA webhooks.
 
+mod auto;
+mod resolver;
+
+pub use resolver::ClientResolver;
+
+use self::auto::{auto_mark_read, auto_reply};
+
 use std::{
     path::PathBuf,
     sync::{Arc, Weak, atomic::Ordering},
@@ -14,9 +21,7 @@ use super::{
     instance::{DeviceInstance, PairCode, QrCode},
 };
 use crate::{
-    events::{self, IncomingMessage, MediaRef, ReceiptView, Resolver},
-    storage::chat::ChatStore,
-    usecase::names,
+    events::{self, IncomingMessage, ReceiptView},
     wa::{
         Jid, Server,
         sdk::prelude::{Client, Event, EventHandler, EventInterest, EventKind, InboundMessage},
@@ -110,10 +115,14 @@ pub(super) async fn run(
     webhook: Dispatcher,
     media: MediaSettings,
     hub: Hub,
+    call_logs: crate::storage::call_log::CallLogStore,
+    voip: crate::usecase::voip::VoipManager,
 ) {
     while let Some(Job { device, kind }) = rx.recv().await {
         match kind {
-            JobKind::Event(event) => handle(&device, &event, &webhook, &media, &hub).await,
+            JobKind::Event(event) => {
+                handle(&device, &event, &webhook, &media, &hub, &call_logs, &voip).await
+            }
             JobKind::Sent(m) => sent_message(&device, &m, &webhook, &media).await,
         }
     }
@@ -144,6 +153,8 @@ async fn handle(
     webhook: &Dispatcher,
     media: &MediaSettings,
     hub: &Hub,
+    call_logs: &crate::storage::call_log::CallLogStore,
+    voip: &crate::usecase::voip::VoipManager,
 ) {
     match &**event_arc {
         Event::PairingQrCode(qr) => {
@@ -173,7 +184,8 @@ async fn handle(
         }
         Event::PairSuccess(ok) => {
             tracing::info!(device = %device.id(), jid = %ok.id, "paired");
-            device.set_jid(Some(ok.id.to_non_ad().to_string())).await;
+            let jid_str = ok.id.to_non_ad().to_string();
+            device.set_jid(Some(jid_str.clone())).await;
             // A fresh link gets every contact with its first sync.
             super::backfill::mark_contacts_resynced(device.dir());
             hub.publish(
@@ -181,6 +193,23 @@ async fn handle(
                 format!("Successfully pair with {}", ok.id),
                 serde_json::Value::Null,
             );
+            let lid = device
+                .client()
+                .and_then(|c| c.lid())
+                .map(|l| l.to_non_ad().to_string());
+            let env = events::device_envelope(
+                events::DEVICE_PAIRED,
+                device.id(),
+                Some(&jid_str),
+                events::paired_payload(
+                    &jid_str,
+                    lid.as_deref(),
+                    (!ok.platform.is_empty()).then_some(ok.platform.as_str()),
+                    (!ok.business_name.is_empty()).then_some(ok.business_name.as_str()),
+                ),
+                super::now(),
+            );
+            webhook.send(events::DEVICE_PAIRED, env, &device.webhook());
         }
         Event::PairError(e) => {
             tracing::warn!(device = %device.id(), error = %e.error, "pairing failed");
@@ -195,13 +224,33 @@ async fn handle(
                 }
             }
             tracing::info!(device = %device.id(), "connected");
+            let env = events::device_envelope(
+                events::DEVICE_CONNECTED,
+                device.id(),
+                device.jid().as_deref(),
+                serde_json::json!({}),
+                super::now(),
+            );
+            webhook.send(events::DEVICE_CONNECTED, env, &device.webhook());
             super::backfill::resync_contacts(device);
             super::backfill::kick_group_names(device);
         }
         Event::Disconnected(d) => {
             tracing::info!(device = %device.id(), reason = ?d.reason, "disconnected");
+            voip.clear_device(device.id());
+            if !device.local_logout.load(Ordering::SeqCst) {
+                let env = events::device_envelope(
+                    events::DEVICE_DISCONNECTED,
+                    device.id(),
+                    device.jid().as_deref(),
+                    events::disconnected_payload("connection_lost", device.has_session()),
+                    super::now(),
+                );
+                webhook.send(events::DEVICE_DISCONNECTED, env, &device.webhook());
+            }
         }
         Event::LoggedOut(out) => {
+            voip.clear_device(device.id());
             if device.local_logout.load(Ordering::SeqCst) {
                 return;
             }
@@ -458,7 +507,7 @@ async fn handle(
             webhook.send(events::MESSAGE_DELETED, env, &device.webhook());
         }
         Event::LabelEditUpdate(update) => {
-            use crate::wa::sdk::waproto::buffa::Enumeration;
+            use crate::wa::sdk::protobuf::Enumeration;
             let a = &update.action;
             let view = events::LabelEditView {
                 label_id: update.label_id.clone(),
@@ -582,7 +631,7 @@ async fn handle(
             webhook.send(events::PRESENCE, env, &device.webhook());
         }
         Event::IncomingCall(call) => {
-            incoming_call(device, call, webhook, media).await;
+            incoming_call(device, call, webhook, media, call_logs, voip).await;
         }
         Event::GroupUpdate(update) => {
             group_update(device, update, webhook, media).await;
@@ -599,131 +648,145 @@ async fn handle(
     }
 }
 
-/// `WHATSAPP_AUTO_MARK_READ` (GOWA `handleAutoMarkRead`): incoming only.
-async fn auto_mark_read(client: &Client, media: &MediaSettings, m: &IncomingMessage) {
-    if !media.auto_mark_read || m.is_from_me {
-        return;
-    }
-    let sender = (m.chat.server == Server::Group).then_some(&m.sender);
-    let ids = [m.id.as_str()];
-    if let Err(error) = client.mark_as_read(&m.chat, sender, &ids).await {
-        tracing::warn!(id = %m.id, %error, "failed to auto-mark message as read");
-    }
-}
-
-/// Whether the message carries genuine typed text (not a caption), also
-/// inside an edit (GOWA `handleAutoReply`).
-fn has_typed_text(msg: &crate::wa::proto::Message) -> bool {
-    let msg = crate::wa::message::unwrap(msg);
-    let text = |m: &crate::wa::proto::Message| {
-        m.conversation.as_deref().is_some_and(|t| !t.is_empty())
-            || m.extended_text_message
-                .as_option()
-                .and_then(|e| e.text.as_deref())
-                .is_some_and(|t| !t.is_empty())
-    };
-    text(msg)
-        || msg
-            .protocol_message
-            .as_option()
-            .and_then(|p| p.edited_message.as_option())
-            .is_some_and(text)
-}
-
-/// `WHATSAPP_AUTO_REPLY` (GOWA `handleAutoReply`): plain text to 1:1 chats
-/// only, never to groups, broadcasts, or our own messages.
-async fn auto_reply(
-    device: &Arc<DeviceInstance>,
-    client: &Client,
-    media: &MediaSettings,
-    m: &IncomingMessage,
-) {
-    use crate::wa::sdk::prelude::SendRequest;
-
-    if media.auto_reply.is_empty()
-        || m.is_from_me
-        || !matches!(m.chat.server, Server::Pn | Server::Lid)
-        || !has_typed_text(&m.message)
-    {
-        return;
-    }
-    let mut reply = crate::wa::proto::Message::default();
-    reply.conversation = Some(media.auto_reply.clone());
-    let sent = match client
-        .send(SendRequest::new(&m.sender.to_non_ad(), reply.clone()))
-        .await
-    {
-        Ok(sent) => sent,
-        Err(error) => {
-            tracing::error!(device = %device.id(), %error, "failed to send auto-reply");
-            return;
-        }
-    };
-    let own = own_jid(client).map(|j| j.to_string()).unwrap_or_default();
-    if let Err(error) = super::store_sent(
-        device.chats(),
-        &device.storage_partition(),
-        &own,
-        &m.sender.to_non_ad(),
-        sent.message_id.as_ref(),
-        &media.auto_reply,
-        super::now(),
-        &reply,
-    )
-    .await
-    {
-        tracing::warn!(%error, "failed to store auto-reply");
-    }
-}
-
-/// Offer → optional auto-reject (`WHATSAPP_AUTO_REJECT_CALL`, 10 s) and the
-/// `call.offer` webhook (GOWA `handleCallOffer`). Other call actions are ignored.
+/// Offer → optional auto-reject (`WHATSAPP_AUTO_REJECT_CALL`, 10 s), persist to
+/// `call_logs`, record for `POST /call/answer`, and emit `call.offer` webhook.
+/// Also handles `call.accept` / `call.reject` / `call.terminate` state events.
 async fn incoming_call(
     device: &Arc<DeviceInstance>,
     call: &crate::wa::sdk::wacore::types::call::IncomingCall,
     webhook: &Dispatcher,
     media: &MediaSettings,
+    call_logs: &crate::storage::call_log::CallLogStore,
+    voip: &crate::usecase::voip::VoipManager,
 ) {
     use crate::wa::sdk::wacore::types::call::CallAction;
 
-    let CallAction::Offer {
-        call_id,
-        call_creator,
-        group_jid,
-        ..
-    } = &call.action
-    else {
-        return;
-    };
     let Some(client) = device.client() else {
         return;
     };
-    let mut auto_rejected = false;
-    if media.auto_reject_call {
-        let voip = client.voip();
-        let reject = voip.reject_call(call_id, &call.from, call_creator);
-        match tokio::time::timeout(std::time::Duration::from_secs(10), reject).await {
-            Ok(Ok(())) => auto_rejected = true,
-            Ok(Err(error)) => {
-                tracing::error!(device = %device.id(), %error, "failed to auto-reject call");
-            }
-            Err(_) => tracing::error!(device = %device.id(), "auto-reject call timed out"),
-        }
-    }
-    let resolver = ClientResolver::new(client, media.clone(), device);
-    let view = events::CallOfferView {
-        call_id: call_id.clone(),
-        from: call_creator.clone(),
-        auto_rejected,
-        platform: call.platform.clone().unwrap_or_default(),
-        version: call.version.clone().unwrap_or_default(),
-        group: group_jid.clone(),
-    };
     let ts = call.timestamp.map_or_else(super::now, |t| t.as_secs());
-    let mut env =
-        events::call_offer_envelope(&resolver, &view, &device.jid().unwrap_or_default(), ts).await;
-    add_session_id(device, &mut env);
-    webhook.send(events::CALL_OFFER, env, &device.webhook());
+    let resolver = ClientResolver::new(client.clone(), media.clone(), device);
+
+    match &call.action {
+        CallAction::Offer {
+            call_id,
+            call_creator,
+            group_jid,
+            ..
+        } => {
+            let mut auto_rejected = false;
+            if media.auto_reject_call {
+                let voip_sdk = client.voip();
+                let reject = voip_sdk.reject_call(call_id, &call.from, call_creator);
+                match tokio::time::timeout(std::time::Duration::from_secs(10), reject).await {
+                    Ok(Ok(())) => auto_rejected = true,
+                    Ok(Err(error)) => {
+                        tracing::error!(device = %device.id(), %error, "failed to auto-reject call");
+                    }
+                    Err(_) => tracing::error!(device = %device.id(), "auto-reject call timed out"),
+                }
+            } else if !call.call_ended {
+                voip.record_incoming(device.id(), call.clone());
+            }
+
+            let _ = call_logs
+                .insert(crate::storage::call_log::CallLogRecord {
+                    id: format!("call:{}:{call_id}", device.id()),
+                    device_id: device.id().to_owned(),
+                    call_id: call_id.clone(),
+                    chat_jid: group_jid
+                        .as_ref()
+                        .unwrap_or(call_creator)
+                        .to_non_ad()
+                        .to_string(),
+                    sender_jid: call_creator.to_non_ad().to_string(),
+                    timestamp: ts,
+                    is_from_me: false,
+                    auto_rejected,
+                    remote_platform: call.platform.clone().unwrap_or_default(),
+                    remote_version: call.version.clone().unwrap_or_default(),
+                    group_jid: group_jid
+                        .as_ref()
+                        .map(|g| g.to_non_ad().to_string())
+                        .unwrap_or_default(),
+                })
+                .await;
+
+            let view = events::CallOfferView {
+                call_id: call_id.clone(),
+                from: call_creator.clone(),
+                auto_rejected,
+                platform: call.platform.clone().unwrap_or_default(),
+                version: call.version.clone().unwrap_or_default(),
+                group: group_jid.clone(),
+            };
+            let mut env = events::call_offer_envelope(&resolver, &view, device.id(), ts).await;
+            add_session_id(device, &mut env);
+            webhook.send(events::CALL_OFFER, env, &device.webhook());
+        }
+        CallAction::Accept {
+            call_id,
+            call_creator,
+            ..
+        } => {
+            let view = events::CallStateView {
+                call_id: call_id.clone(),
+                from: call_creator.clone(),
+                by: Some(call.from.clone()),
+                reason: String::new(),
+                group: None,
+            };
+            let mut env =
+                events::call_state_envelope(&resolver, events::CALL_ACCEPT, &view, device.id(), ts)
+                    .await;
+            add_session_id(device, &mut env);
+            webhook.send(events::CALL_ACCEPT, env, &device.webhook());
+        }
+        CallAction::Reject {
+            call_id,
+            call_creator,
+            reason,
+            ..
+        } => {
+            let view = events::CallStateView {
+                call_id: call_id.clone(),
+                from: call_creator.clone(),
+                by: Some(call.from.clone()),
+                reason: reason.clone().unwrap_or_default(),
+                group: None,
+            };
+            let mut env =
+                events::call_state_envelope(&resolver, events::CALL_REJECT, &view, device.id(), ts)
+                    .await;
+            add_session_id(device, &mut env);
+            webhook.send(events::CALL_REJECT, env, &device.webhook());
+        }
+        CallAction::Terminate {
+            call_id,
+            call_creator,
+            reason,
+            ..
+        } => {
+            let view = events::CallStateView {
+                call_id: call_id.clone(),
+                from: call_creator.clone(),
+                by: Some(call.from.clone()),
+                reason: reason.clone().unwrap_or_default(),
+                group: None,
+            };
+            let mut env = events::call_state_envelope(
+                &resolver,
+                events::CALL_TERMINATE,
+                &view,
+                device.id(),
+                ts,
+            )
+            .await;
+            add_session_id(device, &mut env);
+            webhook.send(events::CALL_TERMINATE, env, &device.webhook());
+        }
+        _ => {}
+    }
 }
 
 /// `w:gp2` notifications → `group.participants` / `group.info` /
@@ -868,10 +931,7 @@ async fn group_update(
 
 /// GOWA `addWebhookSessionID`: tag events with the slot that emitted them.
 fn add_session_id(device: &DeviceInstance, env: &mut serde_json::Map<String, Value>) {
-    if device.jid().is_some() {
-        env.entry("session_id")
-            .or_insert_with(|| device.id().into());
-    }
+    events::stamp_v10(env, device.id(), device.jid().as_deref(), super::now());
 }
 
 fn incoming(inbound: &InboundMessage) -> IncomingMessage {
@@ -895,186 +955,6 @@ fn incoming(inbound: &InboundMessage) -> IncomingMessage {
 }
 
 /// The account's own JID (non-AD phone number).
-fn own_jid(client: &Client) -> Option<Jid> {
+pub(super) fn own_jid(client: &Client) -> Option<Jid> {
     client.pn().map(|pn| pn.to_non_ad())
-}
-
-/// `Resolver` backed by a live client's LID store and identity.
-pub struct ClientResolver {
-    client: Arc<Client>,
-    media: MediaSettings,
-    chats: ChatStore,
-    partition: String,
-}
-
-impl ClientResolver {
-    pub(super) fn new(client: Arc<Client>, media: MediaSettings, device: &DeviceInstance) -> Self {
-        Self {
-            client,
-            media,
-            chats: device.chats().clone(),
-            partition: device.storage_partition(),
-        }
-    }
-}
-
-impl Resolver for ClientResolver {
-    async fn pn_for_lid(&self, lid: &Jid) -> Option<Jid> {
-        let entry = self
-            .client
-            .get_lid_pn_entry(&lid.to_non_ad())
-            .await
-            .ok()
-            .flatten()?;
-        Some(Jid::pn(&*entry.phone_number))
-    }
-
-    /// GOWA `addSenderDisplayName`: contact store, live push name, user part;
-    /// the account's own push name for its messages.
-    async fn display_name(&self, sender: &Jid, is_from_me: bool, push_name: &str) -> String {
-        let normalized = if sender.is_lid() {
-            self.pn_for_lid(sender)
-                .await
-                .unwrap_or_else(|| sender.clone())
-        } else {
-            sender.clone()
-        }
-        .to_non_ad();
-        let key = normalized.to_string();
-        let contact = self
-            .chats
-            .contacts(&self.partition, vec![key.clone()])
-            .await
-            .ok()
-            .and_then(|mut m| m.remove(&key));
-        let account = names::Account {
-            jid: own_jid(&self.client),
-            name: self.client.push_name(),
-        };
-        names::sender_display_name(
-            &key,
-            Some(&normalized),
-            is_from_me,
-            &account,
-            push_name,
-            contact.as_ref(),
-        )
-    }
-
-    fn auto_download(&self) -> bool {
-        self.media.auto_download
-    }
-
-    fn ignore_status_media(&self) -> bool {
-        self.media.ignore_status_media
-    }
-
-    async fn is_group_admin(&self, group: &Jid, user: &Jid, alt: Option<&Jid>) -> bool {
-        let Ok(meta) = self.client.groups().fetch_metadata(group).await else {
-            return false;
-        };
-        let matches = |j: &Jid| {
-            let j = j.to_non_ad();
-            j == user.to_non_ad() || alt.is_some_and(|a| a.to_non_ad() == j)
-        };
-        meta.participants.iter().any(|p| {
-            p.is_admin()
-                && (matches(&p.jid)
-                    || p.phone_number.as_ref().is_some_and(matches)
-                    || p.lid.as_ref().is_some_and(matches))
-        })
-    }
-
-    async fn save_media<'a>(&'a self, media: MediaRef<'a>) -> anyhow::Result<String> {
-        use crate::wa::sdk::download::{DownloadLimits, Downloadable};
-
-        let (source, mime, filename, length): (&dyn Downloadable, String, String, u64) = match media
-        {
-            MediaRef::Image(m) => (
-                m,
-                m.mimetype.clone().unwrap_or_default(),
-                String::new(),
-                m.file_length.unwrap_or(0),
-            ),
-            MediaRef::Video(m) => (
-                m,
-                m.mimetype.clone().unwrap_or_default(),
-                String::new(),
-                m.file_length.unwrap_or(0),
-            ),
-            MediaRef::Audio(m) => (
-                m,
-                m.mimetype.clone().unwrap_or_default(),
-                String::new(),
-                m.file_length.unwrap_or(0),
-            ),
-            MediaRef::Sticker(m) => (
-                m,
-                m.mimetype.clone().unwrap_or_default(),
-                String::new(),
-                m.file_length.unwrap_or(0),
-            ),
-            MediaRef::Document(m) => (
-                m,
-                m.mimetype.clone().unwrap_or_default(),
-                m.file_name.clone().unwrap_or_default(),
-                m.file_length.unwrap_or(0),
-            ),
-        };
-        if length > crate::media::MAX_DOWNLOAD_SIZE {
-            anyhow::bail!(
-                "file size exceeds the maximum limit of {} bytes",
-                crate::media::MAX_DOWNLOAD_SIZE
-            );
-        }
-        let bytes = self
-            .client
-            .download(source, DownloadLimits::default())
-            .await
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let mime = if mime.is_empty() {
-            crate::media::detect_mime(&bytes, &filename)
-        } else {
-            mime
-        };
-        let name = format!(
-            "{}-{}{}",
-            super::now(),
-            uuid::Uuid::new_v4(),
-            crate::media::extension_for(&filename, &mime)
-        );
-        let path = self.media.dir.join(&name);
-        tokio::fs::write(&path, &bytes).await?;
-        Ok(path.to_string_lossy().into_owned())
-    }
-}
-
-#[cfg(test)]
-mod auto_reply_tests {
-    use super::*;
-    use crate::wa::{message as msgx, proto, sdk::waproto::buffa::MessageField};
-
-    #[test]
-    fn typed_text_detection() {
-        assert!(has_typed_text(&msgx::conversation("hi")));
-        assert!(!has_typed_text(&msgx::conversation("")));
-        assert!(has_typed_text(&msgx::extended_text(
-            "hi",
-            proto::ContextInfo::default()
-        )));
-
-        // A caption is not typed text.
-        let mut image = proto::message::ImageMessage::default();
-        image.caption = Some("caption".into());
-        let mut msg = proto::Message::default();
-        msg.image_message = MessageField::some(image);
-        assert!(!has_typed_text(&msg));
-
-        // An edit of a text message counts.
-        let mut protocol = proto::message::ProtocolMessage::default();
-        protocol.edited_message = MessageField::some(msgx::conversation("fixed"));
-        let mut edit = proto::Message::default();
-        edit.protocol_message = MessageField::some(protocol);
-        assert!(has_typed_text(&edit));
-    }
 }

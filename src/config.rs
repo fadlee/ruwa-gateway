@@ -47,6 +47,15 @@ pub struct Config {
     #[arg(long, env = "APP_ALLOW_UNAUTHENTICATED", default_value_t = false)]
     pub allow_unauthenticated: bool,
 
+    /// Require `APP_BASIC_AUTH` for QR codes and media served under `/statics`.
+    #[arg(
+        long = "statics-require-auth",
+        env = "APP_STATICS_REQUIRE_AUTH",
+        default_value_t = false,
+        action = clap::ArgAction::Set
+    )]
+    pub statics_require_auth: bool,
+
     #[arg(long = "base-path", env = "APP_BASE_PATH", default_value = "")]
     pub base_path: String,
 
@@ -148,6 +157,40 @@ pub struct Config {
     )]
     pub webhook_insecure_skip_verify: bool,
 
+    /// Maximum webhook delivery attempts per URL (1–20, default 5).
+    #[arg(
+        long = "webhook-max-attempts",
+        env = "WHATSAPP_WEBHOOK_MAX_ATTEMPTS",
+        default_value_t = 5
+    )]
+    pub webhook_max_attempts: u32,
+
+    /// Initial retry wait before doubling (capped at 1m, Go duration).
+    #[arg(
+        long = "webhook-retry-delay",
+        env = "WHATSAPP_WEBHOOK_RETRY_DELAY",
+        default_value = "1s",
+        value_parser = parse_go_duration
+    )]
+    pub webhook_retry_delay: std::time::Duration,
+
+    /// Per-attempt HTTP timeout for webhook delivery (Go duration).
+    #[arg(
+        long = "webhook-timeout",
+        env = "WHATSAPP_WEBHOOK_TIMEOUT",
+        default_value = "10s",
+        value_parser = parse_go_duration
+    )]
+    pub webhook_timeout: std::time::Duration,
+
+    /// Comma-separated `Name: Value` headers sent to global `WHATSAPP_WEBHOOK` URLs.
+    #[arg(
+        long = "webhook-headers",
+        env = "WHATSAPP_WEBHOOK_HEADERS",
+        value_delimiter = ','
+    )]
+    pub webhook_headers: Vec<String>,
+
     /// Presence to send on connect: `available`, `unavailable` or `none`.
     #[arg(
         long = "presence-on-connect",
@@ -198,6 +241,23 @@ pub struct Config {
         default_value_t = false
     )]
     pub auto_reject_call: bool,
+
+    /// Enable experimental 1:1 WhatsApp voice calls (native VoIP).
+    #[arg(
+        long = "voip-enabled",
+        env = "WHATSAPP_VOIP_ENABLED",
+        default_value_t = false,
+        action = clap::ArgAction::Set
+    )]
+    pub voip_enabled: bool,
+
+    /// Accepted for GOWA `.env` compatibility (ignored: VoIP is compiled natively).
+    #[arg(
+        long = "voip-plugin-path",
+        env = "WHATSAPP_VOIP_PLUGIN_PATH",
+        default_value = ""
+    )]
+    pub voip_plugin_path: String,
 
     #[arg(long = "auto-download-media", env = "WHATSAPP_AUTO_DOWNLOAD_MEDIA", default_value_t = true, action = clap::ArgAction::Set)]
     pub auto_download_media: bool,

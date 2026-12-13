@@ -1,6 +1,25 @@
 //! `/send/*` logic, mirroring GOWA `usecase/send.go` and
 //! `validations/send_validation.go`.
 
+pub mod media;
+pub mod poll;
+pub mod presence;
+pub mod rich;
+pub mod sticker;
+
+pub use media::{
+    AudioRequest, FileRequest, ImageRequest, SendSettings, VideoRequest, send_audio, send_file,
+    send_image, send_video,
+};
+pub(crate) use media::{is_url, upload};
+pub use poll::{PollRequest, send_poll};
+pub use presence::{ChatPresenceRequest, PresenceRequest, send_chat_presence, send_presence};
+pub(crate) use rich::link_preview_message;
+pub use rich::{
+    ContactRequest, LinkRequest, LocationRequest, send_contact, send_link, send_location,
+};
+pub use sticker::{StickerRequest, send_sticker};
+
 use std::{collections::BTreeMap, sync::Arc};
 
 use regex::Regex;
@@ -15,7 +34,7 @@ use crate::{
         message as msgx, proto,
         sdk::{
             prelude::{Client, SendError, SendOptions, SendRequest},
-            waproto::buffa::MessageField,
+            protobuf::MessageField,
         },
     },
 };

@@ -88,6 +88,16 @@ pesan masuk memicu webhook dengan payload identik contoh GOWA.
 - [x] `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS`
 - [ ] `APP_TRUSTED_ORIGINS`, `WHATSAPP_FULL_HISTORY_*`
 
+## GOWA v10.2.0 & Native VoIP
+
+- [x] Update snapshot `docs/upstream/` ke GOWA `v10.2.0` + bump `whatsapp-rust` (`0.8.0`)
+- [x] Unified `device_id`, hapus legacy `/app/*` per-device, `/devices/{id}/login/code` body JSON, `409 DEVICE_NOT_READY`
+- [x] Proxy per-device (`GET/PUT /devices/{id}/proxy`, `POST /devices/{id}/proxy/check`) & `APP_STATICS_REQUIRE_AUTH`
+- [x] Pagination standar `{data, pagination}` + validasi query ketat + schema `snake_case` (`/group/info`, `/user/my/groups`, `/user/info`)
+- [x] Webhook v10 (`device_id` + `device_jid`, hapus `session_id`, `X-Webhook-*`, `WHATSAPP_WEBHOOK_MAX_ATTEMPTS|RETRY_DELAY|TIMEOUT|HEADERS`, per-device `webhook_headers`, `mentions_everyone`, `group_mentions`, `device.paired|connected|disconnected`, `call.accept|reject|terminate`)
+- [x] Endpoint baru: `POST /chat/{jid}/read`, `POST /message/{id}/pin|unpin`, `POST /user/block|unblock`, `GET /user/my/blocklist`, `GET /call/logs`, `GET /metrics` (Prometheus), `Idempotency-Key`
+- [x] Native VoIP (`v10.2.0`, `whatsapp-rust` `voip-mlow` + `voip-relay-native`): `WHATSAPP_VOIP_ENABLED`, `/call/start|answer|hangup|status|media|recording`, WebSocket `/call/audio`
+
 ## Fase 5 — Opsional
 
 - [ ] Passkey login, `/send/interactive`

@@ -4,6 +4,7 @@
 pub mod jid;
 pub mod message;
 pub mod proxy;
+pub mod voip;
 
 pub use whatsapp_rust as sdk;
 pub use whatsapp_rust::waproto::whatsapp as proto;

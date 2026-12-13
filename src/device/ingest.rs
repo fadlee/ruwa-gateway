@@ -636,7 +636,7 @@ mod tests {
     use crate::{
         events::MediaRef,
         storage::{Db, chat::MessageFilter},
-        wa::sdk::waproto::buffa::MessageField,
+        wa::sdk::protobuf::MessageField,
     };
 
     const KEY: &str = "628111@s.whatsapp.net";

@@ -1,0 +1,364 @@
+use super::*;
+
+const DEV: &str = "628111@s.whatsapp.net";
+const CHAT: &str = "628222@s.whatsapp.net";
+
+fn store() -> ChatStore {
+    ChatStore::new(Db::open(":memory:").unwrap())
+}
+
+fn msg(id: &str, ts: i64, content: &str) -> Message {
+    Message {
+        id: id.into(),
+        chat_jid: CHAT.into(),
+        device_id: DEV.into(),
+        sender: CHAT.into(),
+        content: content.into(),
+        timestamp: ts,
+        ..Default::default()
+    }
+}
+
+fn chat(jid: &str, name: &str, last: i64) -> Chat {
+    Chat {
+        jid: jid.into(),
+        device_id: DEV.into(),
+        name: name.into(),
+        last_message_time: last,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn all_contacts_sorted_and_device_scoped() {
+    let s = store();
+    let saved = |first: &str, full: &str| ContactName::Saved {
+        first: first.into(),
+        full: full.into(),
+    };
+    s.set_contact_name(DEV, "b@s.whatsapp.net", saved("B", "Bee"))
+        .await
+        .unwrap();
+    s.set_contact_name(DEV, "a@s.whatsapp.net", ContactName::Push("Ay".into()))
+        .await
+        .unwrap();
+    s.set_contact_name("other", "c@s.whatsapp.net", ContactName::Push("Cee".into()))
+        .await
+        .unwrap();
+    let all = s.all_contacts(DEV).await.unwrap();
+    let jids: Vec<_> = all.iter().map(|c| c.jid.as_str()).collect();
+    assert_eq!(jids, ["a@s.whatsapp.net", "b@s.whatsapp.net"]);
+    assert_eq!(all[1].full_name, "Bee");
+}
+
+#[tokio::test]
+async fn group_chats_and_guarded_rename() {
+    let s = store();
+    s.store_chat(chat("1@g.us", "Group 1", 20)).await.unwrap();
+    s.store_chat(chat("2@g.us", "Team", 10)).await.unwrap();
+    s.store_chat(chat("a@s.whatsapp.net", "Alice", 30))
+        .await
+        .unwrap();
+    let groups = s.group_chats(DEV).await.unwrap();
+    assert_eq!(
+        groups,
+        vec![
+            ("1@g.us".to_owned(), "Group 1".to_owned()),
+            ("2@g.us".to_owned(), "Team".to_owned())
+        ]
+    );
+    assert!(
+        s.rename_chat_if(DEV, "1@g.us", "Group 1", "Family")
+            .await
+            .unwrap()
+    );
+    // The name moved on: a stale expectation must not overwrite it.
+    assert!(
+        !s.rename_chat_if(DEV, "1@g.us", "Group 1", "Other")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        s.get_chat(DEV, "1@g.us").await.unwrap().unwrap().name,
+        "Family"
+    );
+    // A server-announced subject always wins, but never creates a chat.
+    assert!(s.rename_chat(DEV, "1@g.us", "Renamed").await.unwrap());
+    assert!(!s.rename_chat(DEV, "9@g.us", "Ghost").await.unwrap());
+    assert_eq!(
+        s.get_chat(DEV, "1@g.us").await.unwrap().unwrap().name,
+        "Renamed"
+    );
+    assert!(s.get_chat(DEV, "9@g.us").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn chats_upsert_filter_and_order() {
+    let s = store();
+    s.store_chat(chat("a@s.whatsapp.net", "Alice", 10))
+        .await
+        .unwrap();
+    s.store_chat(chat("b@s.whatsapp.net", "Bob_x", 20))
+        .await
+        .unwrap();
+    let mut other = chat("c@s.whatsapp.net", "Carol", 30);
+    other.device_id = "other".into();
+    s.store_chat(other).await.unwrap();
+
+    let mut renamed = chat("a@s.whatsapp.net", "Alicia", 15);
+    renamed.archived = true;
+    s.store_chat(renamed).await.unwrap();
+
+    let all = s
+        .list_chats(ChatFilter {
+            device_id: DEV.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        all.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["Bob_x", "Alicia"]
+    );
+
+    let f = |search: &str, archived| ChatFilter {
+        device_id: DEV.into(),
+        search_name: search.into(),
+        archived,
+        ..Default::default()
+    };
+    assert_eq!(s.count_chats(f("lic", None)).await.unwrap(), 1);
+    // `_` is literal, not a wildcard.
+    assert_eq!(s.count_chats(f("b_", None)).await.unwrap(), 1);
+    assert_eq!(s.count_chats(f("o_x", None)).await.unwrap(), 0);
+    assert_eq!(s.count_chats(f("", Some(true))).await.unwrap(), 1);
+    assert_eq!(s.count_chats(f("", Some(false))).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn message_replay_keeps_reply_context() {
+    let s = store();
+    let mut m = msg("1", 100, "hi");
+    m.context_metadata = r#"{"replied_to_id":"0"}"#.into();
+    s.store_message(m).await.unwrap();
+    s.store_message(msg("1", 100, "hi again")).await.unwrap();
+    let got = s.get_message(DEV, "1").await.unwrap().unwrap();
+    assert_eq!(got.content, "hi again");
+    assert_eq!(got.context_metadata, r#"{"replied_to_id":"0"}"#);
+    // Empty rows are skipped.
+    s.store_message(msg("2", 100, "")).await.unwrap();
+    assert!(s.get_message(DEV, "2").await.unwrap().is_none());
+    // Other devices cannot see it.
+    assert!(s.get_message("other", "1").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn list_messages_newest_first_with_reactions() {
+    let s = store();
+    s.store_messages(vec![
+        msg("1", 100, "a"),
+        msg("2", 200, "b"),
+        msg("3", 300, "c"),
+    ])
+    .await
+    .unwrap();
+    let mut media = msg("4", 400, "");
+    media.media_type = "image".into();
+    s.store_message(media).await.unwrap();
+    let reaction = |reactor: &str, emoji: &str, ts| Reaction {
+        message_id: "2".into(),
+        chat_jid: CHAT.into(),
+        device_id: DEV.into(),
+        reactor_jid: reactor.into(),
+        emoji: emoji.into(),
+        reaction_timestamp: ts,
+        ..Default::default()
+    };
+    s.store_reaction(reaction("x", "👍", 5)).await.unwrap();
+    s.store_reaction(reaction("y", "❤️", 3)).await.unwrap();
+    s.store_reaction(reaction("x", "😂", 6)).await.unwrap();
+
+    let filter = MessageFilter {
+        device_id: DEV.into(),
+        chat_jid: CHAT.into(),
+        limit: 2,
+        offset: 1,
+        ..Default::default()
+    };
+    let page = s.list_messages(filter.clone()).await.unwrap();
+    assert_eq!(
+        page.iter()
+            .map(|m| m.message.id.as_str())
+            .collect::<Vec<_>>(),
+        ["3", "2"]
+    );
+    let emojis: Vec<_> = page[1].reactions.iter().map(|r| r.emoji.as_str()).collect();
+    assert_eq!(emojis, ["❤️", "😂"]);
+    assert_eq!(s.count_messages(filter.clone()).await.unwrap(), 4);
+
+    let media_only = MessageFilter {
+        media_only: true,
+        limit: 0,
+        offset: 0,
+        ..filter.clone()
+    };
+    assert_eq!(s.list_messages(media_only).await.unwrap().len(), 1);
+    let ranged = MessageFilter {
+        start_time: Some(150),
+        end_time: Some(300),
+        limit: 0,
+        offset: 0,
+        ..filter
+    };
+    assert_eq!(s.count_messages(ranged).await.unwrap(), 2);
+
+    // Empty emoji removes the reaction.
+    s.store_reaction(reaction("y", "", 7)).await.unwrap();
+    let found = s.search_messages(DEV, CHAT, "B", 10).await.unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].reactions.len(), 1);
+    assert!(
+        s.search_messages(DEV, CHAT, "  ", 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        s.search_messages(DEV, CHAT, "%", 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn edits_are_authorized_and_survive_sent_replay() {
+    let s = store();
+    s.store_message(msg("1", 100, "old")).await.unwrap();
+    let edit = |event: &str, text: &str| MessageEdit {
+        original_message_id: "1".into(),
+        edit_event_id: event.into(),
+        chat_jid: CHAT.into(),
+        device_id: DEV.into(),
+        editor: CHAT.into(),
+        new_content: text.into(),
+        edited_at: 200,
+        ..Default::default()
+    };
+    let out = s
+        .apply_edit(edit("e1", "nope"), String::new(), None, |_| false)
+        .await
+        .unwrap();
+    assert_eq!(out, EditOutcome::Rejected);
+    let out = s
+        .apply_edit(edit("e1", "new"), String::new(), None, |m| m.sender == CHAT)
+        .await
+        .unwrap();
+    assert_eq!(out, EditOutcome::Applied);
+    let hist = s.message_edits(DEV, "1").await.unwrap();
+    assert_eq!(hist.len(), 1);
+    assert_eq!(hist[0].previous_content, "old");
+
+    // A late "sent" write does not roll the edit back.
+    s.store_sent_message(msg("1", 100, "old")).await.unwrap();
+    assert_eq!(
+        s.get_message(DEV, "1").await.unwrap().unwrap().content,
+        "new"
+    );
+
+    // Unknown original: no stub → rejected; stub → created.
+    let mut e = edit("e2", "x");
+    e.original_message_id = "9".into();
+    assert_eq!(
+        s.apply_edit(e.clone(), String::new(), None, |_| true)
+            .await
+            .unwrap(),
+        EditOutcome::Rejected
+    );
+    let stub = msg("9", 100, "x");
+    assert_eq!(
+        s.apply_edit(e, String::new(), Some(stub), |_| true)
+            .await
+            .unwrap(),
+        EditOutcome::Applied
+    );
+    assert!(s.get_message(DEV, "9").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn contact_names_merge() {
+    let s = store();
+    let j = "628222@s.whatsapp.net";
+    s.set_contact_name(DEV, j, ContactName::Push("Bobby".into()))
+        .await
+        .unwrap();
+    s.set_contact_name(
+        DEV,
+        j,
+        ContactName::Saved {
+            first: "Bob".into(),
+            full: "Bob Smith".into(),
+        },
+    )
+    .await
+    .unwrap();
+    s.set_contact_name(DEV, j, ContactName::Business("Bob Co".into()))
+        .await
+        .unwrap();
+    let got = s.contacts(DEV, vec![j.into(), "x".into()]).await.unwrap();
+    assert_eq!(got.len(), 1);
+    let c = &got[j];
+    assert_eq!(
+        (
+            c.full_name.as_str(),
+            c.push_name.as_str(),
+            c.business_name.as_str()
+        ),
+        ("Bob Smith", "Bobby", "Bob Co")
+    );
+    s.store_messages(vec![msg("b", 200, "b"), msg("a", 100, "a")])
+        .await
+        .unwrap();
+    assert_eq!(s.oldest_message(DEV, CHAT).await.unwrap().unwrap().id, "a");
+    assert!(s.oldest_message(DEV, "none").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn deletes_cascade() {
+    let s = store();
+    s.store_chat(chat(CHAT, "Bob", 100)).await.unwrap();
+    s.store_message(msg("1", 100, "a")).await.unwrap();
+    s.store_message(msg("2", 100, "b")).await.unwrap();
+    s.store_reaction(Reaction {
+        message_id: "1".into(),
+        chat_jid: CHAT.into(),
+        device_id: DEV.into(),
+        reactor_jid: "x".into(),
+        emoji: "👍".into(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    s.delete_message(DEV, CHAT, "1").await.unwrap();
+    assert!(s.get_message(DEV, "1").await.unwrap().is_none());
+    s.store_message(msg("1", 100, "a")).await.unwrap();
+    let listed = s
+        .list_messages(MessageFilter {
+            device_id: DEV.into(),
+            chat_jid: CHAT.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(listed.iter().all(|m| m.reactions.is_empty()));
+
+    s.delete_chat(DEV, CHAT).await.unwrap();
+    assert!(s.get_chat(DEV, CHAT).await.unwrap().is_none());
+    assert!(s.get_message(DEV, "2").await.unwrap().is_none());
+
+    s.store_chat(chat(CHAT, "Bob", 100)).await.unwrap();
+    s.store_message(msg("3", 100, "c")).await.unwrap();
+    s.delete_device_data(DEV).await.unwrap();
+    assert!(s.get_chat(DEV, CHAT).await.unwrap().is_none());
+    assert!(s.get_message(DEV, "3").await.unwrap().is_none());
+}

@@ -267,6 +267,190 @@ fn filesystem(_path: &Path) -> Filesystem {
     Filesystem::default()
 }
 
+use std::sync::atomic::AtomicU64;
+
+static MESSAGES_SENT: std::sync::LazyLock<std::sync::Mutex<BTreeMap<String, u64>>> =
+    std::sync::LazyLock::new(Default::default);
+static MESSAGES_RECEIVED: std::sync::LazyLock<std::sync::Mutex<BTreeMap<String, u64>>> =
+    std::sync::LazyLock::new(Default::default);
+static WEBHOOK_DELIVERIES_OK: AtomicU64 = AtomicU64::new(0);
+static WEBHOOK_DELIVERIES_ERR: AtomicU64 = AtomicU64::new(0);
+static WEBHOOK_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+static IDEMPOTENT_REPLAYS: AtomicU64 = AtomicU64::new(0);
+
+pub fn inc_message_sent(device_id: &str) {
+    *MESSAGES_SENT
+        .lock()
+        .expect("metrics")
+        .entry(device_id.to_owned())
+        .or_default() += 1;
+}
+
+pub fn inc_message_received(device_id: &str) {
+    *MESSAGES_RECEIVED
+        .lock()
+        .expect("metrics")
+        .entry(device_id.to_owned())
+        .or_default() += 1;
+}
+
+pub fn inc_webhook_attempt() {
+    WEBHOOK_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn inc_webhook_delivery(ok: bool) {
+    if ok {
+        WEBHOOK_DELIVERIES_OK.fetch_add(1, Ordering::Relaxed);
+    } else {
+        WEBHOOK_DELIVERIES_ERR.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub fn inc_idempotent_replay() {
+    IDEMPOTENT_REPLAYS.fetch_add(1, Ordering::Relaxed);
+}
+
+fn prom_escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+/// Renders Prometheus text exposition format (`GET /metrics`, GOWA v10).
+pub fn prometheus_text(devices: &[(String, bool, bool)], snap: &Snapshot) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(2048);
+
+    let _ = writeln!(
+        out,
+        "# HELP gowa_device_connected 1 when the device's WhatsApp connection is open."
+    );
+    let _ = writeln!(out, "# TYPE gowa_device_connected gauge");
+    for (id, connected, _) in devices {
+        let _ = writeln!(
+            out,
+            "gowa_device_connected{{device_id=\"{}\"}} {}",
+            prom_escape(id),
+            u8::from(*connected)
+        );
+    }
+
+    let _ = writeln!(
+        out,
+        "# HELP gowa_device_logged_in 1 when the device is logged in."
+    );
+    let _ = writeln!(out, "# TYPE gowa_device_logged_in gauge");
+    for (id, _, logged_in) in devices {
+        let _ = writeln!(
+            out,
+            "gowa_device_logged_in{{device_id=\"{}\"}} {}",
+            prom_escape(id),
+            u8::from(*logged_in)
+        );
+    }
+
+    let _ = writeln!(
+        out,
+        "# HELP gowa_messages_sent_total Total messages sent via API per device."
+    );
+    let _ = writeln!(out, "# TYPE gowa_messages_sent_total counter");
+    for (id, count) in MESSAGES_SENT.lock().expect("metrics").iter() {
+        let _ = writeln!(
+            out,
+            "gowa_messages_sent_total{{device_id=\"{}\"}} {count}",
+            prom_escape(id)
+        );
+    }
+
+    let _ = writeln!(
+        out,
+        "# HELP gowa_messages_received_total Total messages received per device."
+    );
+    let _ = writeln!(out, "# TYPE gowa_messages_received_total counter");
+    for (id, count) in MESSAGES_RECEIVED.lock().expect("metrics").iter() {
+        let _ = writeln!(
+            out,
+            "gowa_messages_received_total{{device_id=\"{}\"}} {count}",
+            prom_escape(id)
+        );
+    }
+
+    let _ = writeln!(
+        out,
+        "# HELP gowa_webhook_deliveries_total Webhook deliveries by result."
+    );
+    let _ = writeln!(out, "# TYPE gowa_webhook_deliveries_total counter");
+    let _ = writeln!(
+        out,
+        "gowa_webhook_deliveries_total{{result=\"success\"}} {}",
+        WEBHOOK_DELIVERIES_OK.load(Ordering::Relaxed)
+    );
+    let _ = writeln!(
+        out,
+        "gowa_webhook_deliveries_total{{result=\"error\"}} {}",
+        WEBHOOK_DELIVERIES_ERR.load(Ordering::Relaxed)
+    );
+
+    let _ = writeln!(
+        out,
+        "# HELP gowa_webhook_attempts_total Total webhook HTTP attempts."
+    );
+    let _ = writeln!(out, "# TYPE gowa_webhook_attempts_total counter");
+    let _ = writeln!(
+        out,
+        "gowa_webhook_attempts_total {}",
+        WEBHOOK_ATTEMPTS.load(Ordering::Relaxed)
+    );
+
+    let _ = writeln!(
+        out,
+        "# HELP gowa_send_idempotent_replays_total Replayed idempotent send requests."
+    );
+    let _ = writeln!(out, "# TYPE gowa_send_idempotent_replays_total counter");
+    let _ = writeln!(
+        out,
+        "gowa_send_idempotent_replays_total {}",
+        IDEMPOTENT_REPLAYS.load(Ordering::Relaxed)
+    );
+
+    let _ = writeln!(
+        out,
+        "# HELP gowa_process_rss_bytes Process resident set size in bytes."
+    );
+    let _ = writeln!(out, "# TYPE gowa_process_rss_bytes gauge");
+    let _ = writeln!(
+        out,
+        "gowa_process_rss_bytes {}",
+        snap.memory.process_rss_bytes.unwrap_or(0)
+    );
+
+    let _ = writeln!(
+        out,
+        "# HELP gowa_heap_alloc_bytes Live heap allocations in bytes."
+    );
+    let _ = writeln!(out, "# TYPE gowa_heap_alloc_bytes gauge");
+    let _ = writeln!(
+        out,
+        "gowa_heap_alloc_bytes {}",
+        snap.memory.heap_alloc_bytes
+    );
+
+    for (name, folder) in &snap.folders {
+        let _ = writeln!(
+            out,
+            "gowa_folder_bytes{{folder=\"{}\"}} {}",
+            prom_escape(name),
+            folder.bytes
+        );
+    }
+    let _ = writeln!(
+        out,
+        "gowa_filesystem_free_bytes {}",
+        snap.filesystem.free_bytes.unwrap_or(0)
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

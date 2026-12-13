@@ -4,6 +4,7 @@
 //! Diesel is synchronous; the connection sits behind a mutex and every call
 //! runs on the blocking pool.
 
+pub mod call_log;
 pub mod chat;
 pub mod registry;
 pub mod schedule;

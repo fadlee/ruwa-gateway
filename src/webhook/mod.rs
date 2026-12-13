@@ -9,7 +9,7 @@
 //! - `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL`: a device webhook adds to the
 //!   global URLs instead of replacing them.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Map, Value};
@@ -18,8 +18,14 @@ use sha2::Sha256;
 use crate::storage::registry::DeviceWebhook;
 
 pub const SIGNATURE_HEADER: &str = "X-Hub-Signature-256";
-const MAX_ATTEMPTS: u32 = 5;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+pub const WEBHOOK_REQUEST_ID_HEADER: &str = "X-Webhook-Request-Id";
+pub const WEBHOOK_ATTEMPT_HEADER: &str = "X-Webhook-Attempt";
+pub const WEBHOOK_TIMESTAMP_HEADER: &str = "X-Webhook-Timestamp";
+pub const WEBHOOK_SIGNATURE_HEADER: &str = "X-Webhook-Signature-256";
+const DEFAULT_MAX_ATTEMPTS: u32 = 5;
+const DEFAULT_RETRY_DELAY: Duration = Duration::from_secs(1);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
+const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Payload keys checked against the ignore list (GOWA `payloadIdentityKeys`).
 const IDENTITY_KEYS: [&str; 6] = [
@@ -31,7 +37,7 @@ const IDENTITY_KEYS: [&str; 6] = [
     "recipient_alt",
 ];
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct WebhookConfig {
     pub urls: Vec<String>,
     pub secret: String,
@@ -40,6 +46,46 @@ pub struct WebhookConfig {
     pub insecure_skip_verify: bool,
     /// `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL`.
     pub merge_global: bool,
+    /// `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` (1–20, default 5).
+    pub max_attempts: u32,
+    /// `WHATSAPP_WEBHOOK_RETRY_DELAY` (default 1s, doubles capped at 1m).
+    pub retry_delay: Duration,
+    /// `WHATSAPP_WEBHOOK_TIMEOUT` (default 10s).
+    pub timeout: Duration,
+    /// `WHATSAPP_WEBHOOK_HEADERS` (sent to global URLs only).
+    pub headers: BTreeMap<String, String>,
+}
+
+impl Default for WebhookConfig {
+    fn default() -> Self {
+        Self {
+            urls: Vec::new(),
+            secret: String::new(),
+            events: Vec::new(),
+            ignore_jids: Vec::new(),
+            insecure_skip_verify: false,
+            merge_global: false,
+            max_attempts: DEFAULT_MAX_ATTEMPTS,
+            retry_delay: DEFAULT_RETRY_DELAY,
+            timeout: DEFAULT_REQUEST_TIMEOUT,
+            headers: BTreeMap::new(),
+        }
+    }
+}
+
+/// Parses `Name: Value` pairs from `WHATSAPP_WEBHOOK_HEADERS`.
+pub fn parse_header_pairs(raw: &[String]) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for item in raw {
+        if let Some((k, v)) = item.split_once(':') {
+            let k = k.trim();
+            let v = v.trim();
+            if !k.is_empty() {
+                out.insert(k.to_owned(), v.to_owned());
+            }
+        }
+    }
+    out
 }
 
 /// Effective delivery target for one event.
@@ -49,6 +95,7 @@ pub struct Target {
     pub secret: String,
     pub events: Vec<String>,
     pub insecure_skip_verify: bool,
+    pub headers: BTreeMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -59,10 +106,18 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    pub fn new(config: WebhookConfig) -> anyhow::Result<Self> {
+    pub fn new(mut config: WebhookConfig) -> anyhow::Result<Self> {
+        config.max_attempts = config.max_attempts.clamp(1, 20);
+        if config.retry_delay.is_zero() {
+            config.retry_delay = DEFAULT_RETRY_DELAY;
+        }
+        if config.timeout.is_zero() {
+            config.timeout = DEFAULT_REQUEST_TIMEOUT;
+        }
+        let timeout = config.timeout;
         let build = |insecure| {
             reqwest::Client::builder()
-                .timeout(REQUEST_TIMEOUT)
+                .timeout(timeout)
                 .danger_accept_invalid_certs(insecure)
                 .build()
         };
@@ -75,20 +130,25 @@ impl Dispatcher {
 
     /// GOWA `forwardPayloadWithWebhookConfig`: a device override applies only
     /// when it has a URL; its secret and event list fall back to the global
-    /// ones when empty.
+    /// ones when empty. Device headers apply only to device URLs.
     pub fn target(&self, device: &DeviceWebhook) -> Target {
-        let Some(url) = device
+        let device_urls: Vec<String> = device
             .webhook_url
             .as_deref()
-            .filter(|u| !u.trim().is_empty())
-        else {
+            .unwrap_or_default()
+            .split(',')
+            .map(|u| u.trim().to_owned())
+            .filter(|u| !u.is_empty())
+            .collect();
+        if device_urls.is_empty() {
             return Target {
                 urls: self.config.urls.clone(),
                 secret: self.config.secret.clone(),
                 events: self.config.events.clone(),
                 insecure_skip_verify: self.config.insecure_skip_verify,
+                headers: self.config.headers.clone(),
             };
-        };
+        }
         let secret = if device.webhook_secret.is_empty() {
             self.config.secret.clone()
         } else {
@@ -104,10 +164,11 @@ impl Dispatcher {
                 .collect()
         };
         Target {
-            urls: vec![url.trim().to_owned()],
+            urls: device_urls,
             secret,
             events,
             insecure_skip_verify: device.webhook_insecure_skip_verify,
+            headers: device.webhook_headers.clone(),
         }
     }
 
@@ -147,6 +208,7 @@ impl Dispatcher {
                     secret: self.config.secret.clone(),
                     events: self.config.events.clone(),
                     insecure_skip_verify: self.config.insecure_skip_verify,
+                    headers: self.config.headers.clone(),
                 });
             }
         }
@@ -171,6 +233,8 @@ impl Dispatcher {
                 return;
             }
         };
+        let max_attempts = self.config.max_attempts;
+        let retry_delay = self.config.retry_delay;
         for target in legs {
             let signature = sign(&body, &target.secret);
             let http = if target.insecure_skip_verify {
@@ -182,9 +246,22 @@ impl Dispatcher {
                 let http = http.clone();
                 let body = body.clone();
                 let signature = signature.clone();
+                let secret = target.secret.clone();
+                let headers = target.headers.clone();
                 let event = event.to_owned();
                 tokio::spawn(async move {
-                    if let Err(error) = deliver(&http, &url, body, &signature).await {
+                    if let Err(error) = deliver(
+                        &http,
+                        &url,
+                        body,
+                        &signature,
+                        &secret,
+                        &headers,
+                        max_attempts,
+                        retry_delay,
+                    )
+                    .await
+                    {
                         tracing::warn!(%url, event, %error, "webhook delivery failed");
                     }
                 });
@@ -193,24 +270,39 @@ impl Dispatcher {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn deliver(
     http: &reqwest::Client,
     url: &str,
     body: Vec<u8>,
     signature: &str,
+    secret: &str,
+    headers: &BTreeMap<String, String>,
+    max_attempts: u32,
+    initial_delay: Duration,
 ) -> anyhow::Result<()> {
-    let mut sleep = Duration::from_secs(1);
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let mut sleep = initial_delay;
     let mut last_error = None;
-    for attempt in 1..=MAX_ATTEMPTS {
-        let result = http
+    for attempt in 1..=max_attempts {
+        let ts = chrono::Utc::now().timestamp();
+        let ts_sig = sign_timestamped(ts, &body, secret);
+        let mut req = http
             .post(url)
             .header("Content-Type", "application/json")
             .header(SIGNATURE_HEADER, format!("sha256={signature}"))
-            .body(body.clone())
-            .send()
-            .await;
+            .header(WEBHOOK_REQUEST_ID_HEADER, &request_id)
+            .header(WEBHOOK_ATTEMPT_HEADER, attempt.to_string())
+            .header(WEBHOOK_TIMESTAMP_HEADER, ts.to_string())
+            .header(WEBHOOK_SIGNATURE_HEADER, format!("sha256={ts_sig}"));
+        for (k, v) in headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        crate::sysmetrics::inc_webhook_attempt();
+        let result = req.body(body.clone()).send().await;
         match result {
             Ok(res) if res.status().is_success() => {
+                crate::sysmetrics::inc_webhook_delivery(true);
                 tracing::info!(url, attempt, "webhook delivered");
                 return Ok(());
             }
@@ -222,12 +314,23 @@ async fn deliver(
             }
             Err(error) => last_error = Some(error.into()),
         }
-        if attempt < MAX_ATTEMPTS {
+        if attempt < max_attempts {
             tokio::time::sleep(sleep).await;
-            sleep *= 2;
+            sleep = (sleep * 2).min(MAX_RETRY_DELAY);
         }
     }
+    crate::sysmetrics::inc_webhook_delivery(false);
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("webhook failed")))
+}
+
+/// Hex HMAC-SHA256 of `<timestamp>.<body>` with `secret` (`X-Webhook-Signature-256`).
+pub fn sign_timestamped(timestamp: i64, body: &[u8], secret: &str) -> String {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key length");
+    mac.update(timestamp.to_string().as_bytes());
+    mac.update(b".");
+    mac.update(body);
+    hex::encode(mac.finalize().into_bytes())
 }
 
 /// Hex HMAC-SHA256 of `body` with `secret`.
@@ -304,6 +407,7 @@ mod tests {
             ignore_jids: vec![],
             insecure_skip_verify: false,
             merge_global: false,
+            ..Default::default()
         })
         .unwrap()
     }

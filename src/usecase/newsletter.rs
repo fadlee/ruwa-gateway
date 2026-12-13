@@ -169,7 +169,7 @@ fn message_value(m: &NewsletterMessage) -> Value {
 pub async fn messages(device: &DeviceInstance, q: MessagesQuery) -> ApiResult<Value> {
     let count = query_int("count", &q.count, 0)?;
     let before = query_int("before", &q.before, 0)?;
-    let count = if count == 0 { 50 } else { count };
+    let count = if count == 0 { 25 } else { count };
     let mut errors = id_errors(&q.newsletter_id, true);
     if count < 1 {
         errors.insert("count", "must be no less than 1".into());

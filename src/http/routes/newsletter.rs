@@ -87,10 +87,18 @@ async fn download(
     Ok(response::success(res.status.clone(), res))
 }
 
-async fn live_list(Extension(Device(device)): Extension<Device>) -> ApiResult<Response> {
+async fn live_list(
+    Extension(Device(device)): Extension<Device>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let (limit, offset) = crate::http::pagination::parse_collection_page(&q)?;
     Ok(response::success(
         "Success list newsletter live updates",
-        newsletter::live_updates_list(&device),
+        crate::http::pagination::paginate_value(
+            newsletter::live_updates_list(&device),
+            limit,
+            offset,
+        ),
     ))
 }
 

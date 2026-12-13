@@ -58,9 +58,9 @@ pub fn is_view_once(msg: &wa::Message) -> bool {
 pub fn extended_text(text: impl Into<String>, context: wa::ContextInfo) -> wa::Message {
     let mut ext = wa::message::ExtendedTextMessage::default();
     ext.text = Some(text.into());
-    ext.context_info = whatsapp_rust::waproto::buffa::MessageField::some(context);
+    ext.context_info = whatsapp_rust::protobuf::MessageField::some(context);
     let mut msg = wa::Message::default();
-    msg.extended_text_message = whatsapp_rust::waproto::buffa::MessageField::some(ext);
+    msg.extended_text_message = whatsapp_rust::protobuf::MessageField::some(ext);
     msg
 }
 
@@ -342,7 +342,7 @@ pub fn reaction(msg: &wa::Message) -> Option<(&wa::MessageKey, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use whatsapp_rust::waproto::buffa::MessageField;
+    use whatsapp_rust::protobuf::MessageField;
 
     #[test]
     fn vcard_phone_like_gowa() {

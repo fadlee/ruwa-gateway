@@ -1,5 +1,7 @@
 //! Device registry (GOWA `DeviceRecord` + `DeviceWebhookConfig`).
 
+use std::collections::BTreeMap;
+
 use diesel::prelude::*;
 
 use super::Db;
@@ -16,6 +18,8 @@ diesel::table! {
         webhook_insecure_skip_verify -> Bool,
         created_at -> BigInt,
         updated_at -> BigInt,
+        proxy_url -> Text,
+        webhook_headers -> Text,
     }
 }
 
@@ -32,6 +36,8 @@ pub struct DeviceRecord {
     pub webhook_insecure_skip_verify: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    pub proxy_url: String,
+    pub webhook_headers: String,
 }
 
 /// Per-device webhook settings as the API exposes them.
@@ -41,6 +47,8 @@ pub struct DeviceWebhook {
     pub webhook_secret: String,
     pub webhook_events: String,
     pub webhook_insecure_skip_verify: bool,
+    #[serde(default)]
+    pub webhook_headers: BTreeMap<String, String>,
 }
 
 impl DeviceRecord {
@@ -56,15 +64,19 @@ impl DeviceRecord {
             webhook_insecure_skip_verify: false,
             created_at: now,
             updated_at: now,
+            proxy_url: String::new(),
+            webhook_headers: "{}".to_owned(),
         }
     }
 
     pub fn webhook(&self) -> DeviceWebhook {
+        let webhook_headers = serde_json::from_str(&self.webhook_headers).unwrap_or_default();
         DeviceWebhook {
             webhook_url: self.webhook_url.clone(),
             webhook_secret: self.webhook_secret.clone(),
             webhook_events: self.webhook_events.clone(),
             webhook_insecure_skip_verify: self.webhook_insecure_skip_verify,
+            webhook_headers,
         }
     }
 }
@@ -143,6 +155,8 @@ impl Registry {
         now: i64,
     ) -> anyhow::Result<()> {
         let id = device_id.to_owned();
+        let headers_json =
+            serde_json::to_string(&hook.webhook_headers).unwrap_or_else(|_| "{}".to_owned());
         self.db
             .run(move |c| {
                 diesel::update(devices::table.find(id))
@@ -151,8 +165,27 @@ impl Registry {
                         devices::webhook_secret.eq(hook.webhook_secret),
                         devices::webhook_events.eq(hook.webhook_events),
                         devices::webhook_insecure_skip_verify.eq(hook.webhook_insecure_skip_verify),
+                        devices::webhook_headers.eq(headers_json),
                         devices::updated_at.eq(now),
                     ))
+                    .execute(c)
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_proxy(
+        &self,
+        device_id: &str,
+        proxy_url: &str,
+        now: i64,
+    ) -> anyhow::Result<()> {
+        let id = device_id.to_owned();
+        let proxy = proxy_url.to_owned();
+        self.db
+            .run(move |c| {
+                diesel::update(devices::table.find(id))
+                    .set((devices::proxy_url.eq(proxy), devices::updated_at.eq(now)))
                     .execute(c)
             })
             .await?;
@@ -177,6 +210,7 @@ mod tests {
             webhook_secret: "s".into(),
             webhook_events: "message".into(),
             webhook_insecure_skip_verify: true,
+            webhook_headers: BTreeMap::from([("X-Key".into(), "val".into())]),
         };
         reg.set_webhook("b", hook.clone(), 4).await.unwrap();
 

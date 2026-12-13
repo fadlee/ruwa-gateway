@@ -20,13 +20,11 @@ use crate::{
     },
     media::{self, Upload},
     usecase::{
-        schedule::ListQuery,
-        schedule_time::ScheduleOptions,
-        send::{self, DRY_RUN, DRY_RUN_CODE, MessageRequest, SendResponse},
-        send_media::{
-            self as sm, AudioRequest, ChatPresenceRequest, ContactRequest, FileRequest,
-            ImageRequest, LinkRequest, LocationRequest, PollRequest, PresenceRequest, SendSettings,
-            StickerRequest, VideoRequest,
+        schedule::{ListQuery, ScheduleOptions},
+        send::{
+            self, AudioRequest, ChatPresenceRequest, ContactRequest, DRY_RUN, DRY_RUN_CODE,
+            FileRequest, ImageRequest, LinkRequest, LocationRequest, MessageRequest, PollRequest,
+            PresenceRequest, SendResponse, SendSettings, StickerRequest, VideoRequest,
         },
     },
     wa::jid,
@@ -147,7 +145,7 @@ async fn send_image(
     let (mut req, opts) = (body.value, body.schedule);
     if opts.is_scheduled() {
         req.phone = jid::sanitize_phone(&req.phone);
-        let check = sm::send_image(&device, req.clone(), file.clone(), settings(&state));
+        let check = send::send_image(&device, req.clone(), file.clone(), settings(&state));
         return schedule(
             &state,
             &device,
@@ -162,7 +160,7 @@ async fn send_image(
         .await;
     }
     Ok(ok(
-        sm::send_image(&device, req, file, settings(&state)).await?
+        send::send_image(&device, req, file, settings(&state)).await?
     ))
 }
 
@@ -175,7 +173,7 @@ async fn send_file(
     let (mut req, opts) = (body.value, body.schedule);
     if opts.is_scheduled() {
         req.phone = jid::sanitize_phone(&req.phone);
-        let check = sm::send_file(&device, req.clone(), file.clone(), settings(&state));
+        let check = send::send_file(&device, req.clone(), file.clone(), settings(&state));
         return schedule(
             &state,
             &device,
@@ -190,7 +188,7 @@ async fn send_file(
         .await;
     }
     Ok(ok(
-        sm::send_file(&device, req, file, settings(&state)).await?
+        send::send_file(&device, req, file, settings(&state)).await?
     ))
 }
 
@@ -203,7 +201,7 @@ async fn send_video(
     let (mut req, opts) = (body.value, body.schedule);
     if opts.is_scheduled() {
         req.phone = jid::sanitize_phone(&req.phone);
-        let check = sm::send_video(&device, req.clone(), file.clone(), settings(&state));
+        let check = send::send_video(&device, req.clone(), file.clone(), settings(&state));
         return schedule(
             &state,
             &device,
@@ -218,7 +216,7 @@ async fn send_video(
         .await;
     }
     Ok(ok(
-        sm::send_video(&device, req, file, settings(&state)).await?
+        send::send_video(&device, req, file, settings(&state)).await?
     ))
 }
 
@@ -231,7 +229,7 @@ async fn send_audio(
     let (mut req, opts) = (body.value, body.schedule);
     if opts.is_scheduled() {
         req.phone = jid::sanitize_phone(&req.phone);
-        let check = sm::send_audio(&device, req.clone(), file.clone(), settings(&state));
+        let check = send::send_audio(&device, req.clone(), file.clone(), settings(&state));
         return schedule(
             &state,
             &device,
@@ -246,7 +244,7 @@ async fn send_audio(
         .await;
     }
     Ok(ok(
-        sm::send_audio(&device, req, file, settings(&state)).await?
+        send::send_audio(&device, req, file, settings(&state)).await?
     ))
 }
 
@@ -258,7 +256,7 @@ async fn send_contact(
     let (mut req, opts) = (body.value, body.schedule);
     if opts.is_scheduled() {
         req.phone = jid::sanitize_phone(&req.phone);
-        let check = sm::send_contact(&device, req.clone(), settings(&state));
+        let check = send::send_contact(&device, req.clone(), settings(&state));
         return schedule(
             &state,
             &device,
@@ -272,7 +270,7 @@ async fn send_contact(
         )
         .await;
     }
-    Ok(ok(sm::send_contact(&device, req, settings(&state)).await?))
+    Ok(ok(send::send_contact(&device, req, settings(&state)).await?))
 }
 
 async fn send_location(
@@ -283,7 +281,7 @@ async fn send_location(
     let (mut req, opts) = (body.value, body.schedule);
     if opts.is_scheduled() {
         req.phone = jid::sanitize_phone(&req.phone);
-        let check = sm::send_location(&device, req.clone(), settings(&state));
+        let check = send::send_location(&device, req.clone(), settings(&state));
         return schedule(
             &state,
             &device,
@@ -297,7 +295,9 @@ async fn send_location(
         )
         .await;
     }
-    Ok(ok(sm::send_location(&device, req, settings(&state)).await?))
+    Ok(ok(
+        send::send_location(&device, req, settings(&state)).await?
+    ))
 }
 
 async fn send_link(
@@ -308,7 +308,7 @@ async fn send_link(
     let (mut req, opts) = (body.value, body.schedule);
     if opts.is_scheduled() {
         req.phone = jid::sanitize_phone(&req.phone);
-        let check = sm::send_link(&device, req.clone(), settings(&state));
+        let check = send::send_link(&device, req.clone(), settings(&state));
         return schedule(
             &state,
             &device,
@@ -322,14 +322,14 @@ async fn send_link(
         )
         .await;
     }
-    Ok(ok(sm::send_link(&device, req, settings(&state)).await?))
+    Ok(ok(send::send_link(&device, req, settings(&state)).await?))
 }
 
 async fn send_presence(
     Extension(Device(device)): Extension<Device>,
     Body(req): Body<PresenceRequest>,
 ) -> ApiResult<Response> {
-    Ok(ok(sm::send_presence(&device, req).await?))
+    Ok(ok(send::send_presence(&device, req).await?))
 }
 
 /// Typing indicators are momentary, so they cannot be scheduled.
@@ -341,7 +341,7 @@ async fn send_chat_presence(
     if body.schedule.is_scheduled() {
         return Err(ApiError::validation("chat presence cannot be scheduled"));
     }
-    Ok(ok(sm::send_chat_presence(
+    Ok(ok(send::send_chat_presence(
         &device,
         body.value,
         settings(&state),
@@ -358,7 +358,7 @@ async fn send_sticker(
     let (mut req, opts) = (body.value, body.schedule);
     if opts.is_scheduled() {
         req.phone = jid::sanitize_phone(&req.phone);
-        let check = sm::send_sticker(&device, req.clone(), file.clone(), settings(&state));
+        let check = send::send_sticker(&device, req.clone(), file.clone(), settings(&state));
         return schedule(
             &state,
             &device,
@@ -373,7 +373,7 @@ async fn send_sticker(
         .await;
     }
     Ok(ok(
-        sm::send_sticker(&device, req, file, settings(&state)).await?
+        send::send_sticker(&device, req, file, settings(&state)).await?
     ))
 }
 
@@ -385,7 +385,7 @@ async fn send_poll(
     let (mut req, opts) = (body.value, body.schedule);
     if opts.is_scheduled() {
         req.phone = jid::sanitize_phone(&req.phone);
-        let check = sm::send_poll(&device, req.clone(), settings(&state));
+        let check = send::send_poll(&device, req.clone(), settings(&state));
         return schedule(
             &state,
             &device,
@@ -399,7 +399,7 @@ async fn send_poll(
         )
         .await;
     }
-    Ok(ok(sm::send_poll(&device, req, settings(&state)).await?))
+    Ok(ok(send::send_poll(&device, req, settings(&state)).await?))
 }
 
 // ---- /send/schedules ----
@@ -409,15 +409,14 @@ async fn schedules_list(
     Extension(Device(device)): Extension<Device>,
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<Response> {
-    // Fiber's `Query[int]` falls back to the default on a malformed number.
-    let int = |key: &str, default: i64| q.get(key).and_then(|v| v.parse().ok()).unwrap_or(default);
+    let (limit, offset) = crate::http::pagination::parse_db_page(&q)?;
     let text = |key: &str| q.get(key).map(|v| v.trim().to_owned()).unwrap_or_default();
     let query = ListQuery {
         status: text("status"),
         search: text("search"),
         message_type: text("message_type"),
-        limit: int("limit", 25),
-        offset: int("offset", 0),
+        limit,
+        offset,
     };
     let res = state.scheduler.list(device.id(), query).await?;
     Ok(response::success("Schedules fetched", res))

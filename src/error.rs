@@ -64,16 +64,16 @@ impl ApiError {
 
     pub fn not_connected() -> Self {
         Self::new(
-            StatusCode::UNAUTHORIZED,
-            "AUTHENTICATION_ERROR",
+            StatusCode::CONFLICT,
+            "DEVICE_NOT_READY",
             "you are not connect to services server, please reconnect",
         )
     }
 
     pub fn not_logged_in() -> Self {
         Self::new(
-            StatusCode::UNAUTHORIZED,
-            "AUTHENTICATION_ERROR",
+            StatusCode::CONFLICT,
+            "DEVICE_NOT_READY",
             "you are not logged in",
         )
     }

@@ -69,6 +69,9 @@ async fn harness_with(creds: Vec<Credential>, base: &str, slots: &[&str]) -> Har
             ruwa_gateway::storage::schedule::ScheduleStore::new(db.clone()),
             dir.path().join("storages/scheduled"),
         ),
+        call_logs: devices.call_logs().clone(),
+        idempotency: ruwa_gateway::http::idempotency::IdempotencyCache::new(),
+        voip: devices.voip().clone(),
         ui: ruwa_gateway::ui::UiAsset::new(ruwa_gateway::ui::UiConfig {
             enabled: true,
             auto_update: false,
@@ -88,6 +91,8 @@ async fn harness_with(creds: Vec<Credential>, base: &str, slots: &[&str]) -> Har
             base_path: base.into(),
             cors_allowed_origins: vec![],
             trusted_proxies: vec![],
+            statics_require_auth: false,
+            voip_enabled: false,
         }),
     };
     Harness {
@@ -244,18 +249,20 @@ async fn statics_need_no_auth_and_honour_base_path() {
 #[tokio::test]
 async fn single_default_device_is_implicit() {
     let h = harness().await;
-    let (status, body) = call(&h.app, get("/app/status")).await;
+    let (status, body) = call(&h.app, get("/chats")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["message"], "Connection status retrieved");
-    assert_eq!(body["results"]["device_id"], "default");
-    assert_eq!(body["results"]["is_connected"], false);
-    assert_eq!(body["results"]["is_logged_in"], false);
+    assert_eq!(body["results"]["pagination"]["limit"], 25);
+    // Legacy /app/status was removed in v10.
+    assert_eq!(
+        call(&h.app, get("/app/status")).await.0,
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
 async fn unknown_device_is_404_with_id() {
     let h = harness().await;
-    let req = Request::get("/app/status")
+    let req = Request::get("/chats")
         .header("X-Device-Id", "nope")
         .body(Body::empty())
         .unwrap();
@@ -268,21 +275,21 @@ async fn unknown_device_is_404_with_id() {
 #[tokio::test]
 async fn several_devices_require_an_id() {
     let h = harness_with(vec![], "", &["a", "b"]).await;
-    let (status, body) = call(&h.app, get("/app/status")).await;
+    let (status, body) = call(&h.app, get("/chats")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["code"], "DEVICE_ID_REQUIRED");
-    let (status, body) = call(&h.app, get("/app/status?device_id=b")).await;
+    let (status, _body) = call(&h.app, get("/chats?device_id=b")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["results"]["device_id"], "b");
 }
 
 #[tokio::test]
 async fn devices_lists_slots() {
     let h = harness().await;
-    let (_, body) = call(&h.app, get("/app/devices")).await;
-    assert_eq!(body["message"], "Fetch device success");
-    assert_eq!(body["results"][0]["device"], "default");
-    assert_eq!(body["results"][0]["jid"], "");
+    let (_, body) = call(&h.app, get("/devices")).await;
+    assert_eq!(body["message"], "List devices");
+    assert_eq!(body["results"]["data"][0]["id"], "default");
+    assert_eq!(body["results"]["pagination"]["total"], 1);
+    assert_eq!(body["results"]["pagination"]["limit"], 0);
 }
 
 #[tokio::test]
@@ -305,8 +312,8 @@ async fn send_message_without_session_is_not_connected() {
         post_json("/send/message", r#"{"phone":"628123","message":"hi"}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
     assert_eq!(
         body["message"],
         "you are not connect to services server, please reconnect"
@@ -333,7 +340,7 @@ async fn send_message_accepts_form_bodies() {
 #[tokio::test]
 async fn reconnect_without_session_fails() {
     let h = harness().await;
-    let (status, body) = call(&h.app, get("/app/reconnect")).await;
+    let (status, body) = call(&h.app, req("POST", "/devices/default/reconnect", "")).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         body["message"],
@@ -344,7 +351,15 @@ async fn reconnect_without_session_fails() {
 #[tokio::test]
 async fn login_with_code_validates_phone() {
     let h = harness().await;
-    let (status, body) = call(&h.app, get("/app/login-with-code?phone=08-12")).await;
+    let (status, body) = call(
+        &h.app,
+        req(
+            "POST",
+            "/devices/default/login/code",
+            r#"{"phone":"08-12"}"#,
+        ),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(
         body["message"],
@@ -355,11 +370,12 @@ async fn login_with_code_validates_phone() {
 #[tokio::test]
 async fn logout_keeps_slot() {
     let h = harness().await;
-    let (status, body) = call(&h.app, get("/app/logout")).await;
+    let (status, body) = call(&h.app, req("POST", "/devices/default/logout", "")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["message"], "Success logout");
-    let (_, body) = call(&h.app, get("/app/devices")).await;
-    assert_eq!(body["results"].as_array().unwrap().len(), 1);
+    assert_eq!(body["message"], "Logout requested");
+    assert_eq!(body["results"]["device_id"], "default");
+    let (_, body) = call(&h.app, get("/devices")).await;
+    assert_eq!(body["results"]["data"].as_array().unwrap().len(), 1);
 }
 
 fn req(method: &str, uri: &str, body: &str) -> Request<Body> {
@@ -376,9 +392,12 @@ async fn devices_crud() {
     let h = harness().await;
     let (_, body) = call(&h.app, get("/devices")).await;
     assert_eq!(body["message"], "List devices");
-    assert_eq!(body["results"][0]["id"], "default");
-    assert_eq!(body["results"][0]["state"], "disconnected");
-    assert!(body["results"][0].get("jid").is_none(), "jid is omitempty");
+    assert_eq!(body["results"]["data"][0]["id"], "default");
+    assert_eq!(body["results"]["data"][0]["state"], "disconnected");
+    assert!(
+        body["results"]["data"][0].get("jid").is_none(),
+        "jid is omitempty"
+    );
 
     let (status, body) = call(&h.app, req("POST", "/devices", r#"{"device_id":"sales"}"#)).await;
     assert_eq!(status, StatusCode::OK);
@@ -401,14 +420,11 @@ async fn devices_crud() {
     let (_, body) = call(&h.app, get("/devices/sales/status")).await;
     assert_eq!(
         body["results"],
-        serde_json::json!({"device_id":"sales","is_connected":false,"is_logged_in":false})
+        serde_json::json!({"device_id":"sales","jid":"","is_connected":false,"is_logged_in":false})
     );
 
     // With three slots, device-scoped routes need an id.
-    assert_eq!(
-        call(&h.app, get("/app/status")).await.0,
-        StatusCode::BAD_REQUEST
-    );
+    assert_eq!(call(&h.app, get("/chats")).await.0, StatusCode::BAD_REQUEST);
 
     let (status, body) = call(&h.app, req("DELETE", "/devices/sales", "")).await;
     assert_eq!(status, StatusCode::OK);
@@ -437,7 +453,8 @@ async fn devices_add_with_webhook_and_bad_body() {
     )
     .await;
     assert_eq!(body["results"]["webhook_url"], "https://x");
-    assert_eq!(body["results"]["webhook_secret"], "");
+    assert_eq!(body["results"]["webhook_secret_set"], false);
+    assert_eq!(body["results"]["webhook_headers_set"], false);
     assert_eq!(body["results"]["webhook_insecure_skip_verify"], false);
 
     let (status, body) = call(&h.app, req("POST", "/devices", "{nope")).await;
@@ -468,7 +485,8 @@ async fn device_webhook_roundtrip() {
     let (_, body) = call(&h.app, get("/devices/default/webhook")).await;
     assert_eq!(body["message"], "Device webhook retrieved");
     assert_eq!(body["results"]["webhook_url"], "https://h");
-    assert_eq!(body["results"]["webhook_secret"], "s");
+    assert_eq!(body["results"]["webhook_secret_set"], true);
+    assert_eq!(body["results"]["webhook_headers_set"], false);
     assert_eq!(body["results"]["webhook_events"], "");
 
     let (status, _) = call(&h.app, get("/devices/missing/webhook")).await;
@@ -631,8 +649,8 @@ async fn valid_media_send_needs_a_session() {
         Some(("image", "a.png", "image/png", b"x")),
     );
     let (status, body) = call(&h.app, req).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
     let (status, _) = call(
         &h.app,
         post_json(
@@ -641,15 +659,15 @@ async fn valid_media_send_needs_a_session() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::CONFLICT);
 }
 
 #[tokio::test]
 async fn user_endpoints_require_login() {
     let h = harness().await;
     let (status, body) = call(&h.app, get("/user/check?phone=628123")).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
     let (status, body) = call(&h.app, get("/user/info")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["message"], "phone: cannot be blank.");
@@ -659,8 +677,8 @@ async fn user_endpoints_require_login() {
 async fn user_my_groups_requires_login() {
     let h = harness().await;
     let (status, body) = call(&h.app, get("/user/my/groups")).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
 }
 
 #[tokio::test]
@@ -672,16 +690,16 @@ async fn user_profile_endpoints_require_login() {
         "/user/my/contacts/detailed",
     ] {
         let (status, body) = call(&h.app, get(path)).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
-        assert_eq!(body["code"], "AUTHENTICATION_ERROR", "{path}");
+        assert_eq!(status, StatusCode::CONFLICT, "{path}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY", "{path}");
     }
     let (status, body) = call(
         &h.app,
         post_json("/user/pushname", r#"{"push_name":"Ruwa"}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
     // GOWA binds the body first: a broken one is a 500, before the login check.
     let (status, body) = call(&h.app, post_json("/user/pushname", "{not json")).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -700,8 +718,8 @@ async fn presence_subscribe_validates_then_needs_login() {
         post_json("/user/presence/subscribe", r#"{"phone":"628123456789"}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
     let (status, _) = call(&h.app, post_json("/user/presence/subscribe", "{not json")).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
@@ -717,8 +735,8 @@ async fn avatar_endpoints_validate_then_need_login() {
         get("/user/avatar?phone=628123456789&is_preview=true"),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
     // Fiber's Bind().Query fails on a malformed boolean: 500.
     let (status, _) = call(&h.app, get("/user/avatar?phone=628&is_preview=yes")).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -735,8 +753,8 @@ async fn avatar_endpoints_validate_then_need_login() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
 }
 
 #[tokio::test]
@@ -810,7 +828,7 @@ mod websocket {
         assert_eq!(ev["result"]["device_id"], "b");
         assert_eq!(ev["result"]["devices"].as_array().unwrap().len(), 1);
 
-        let (status, _) = call(&h.app, authed(get("/app/logout"))).await;
+        let (status, _) = call(&h.app, authed(req("POST", "/devices/default/logout", ""))).await;
         assert_eq!(status, StatusCode::OK);
         let ev = next_json(&mut ws).await;
         assert_eq!(ev["code"], "DEVICE_LOGGED_OUT");
@@ -949,7 +967,10 @@ async fn chats_list_contract() {
         ]
     );
 
-    let (_, body) = call(&h.app, get("/chats?archived=true&limit=abc")).await;
+    // v10 rejects malformed limit with 400; valid archived=true returns 1.
+    let (status, _) = call(&h.app, get("/chats?archived=true&limit=abc")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, body) = call(&h.app, get("/chats?archived=true")).await;
     assert_eq!(body["results"]["pagination"]["total"], 1);
     assert_eq!(body["results"]["pagination"]["limit"], 25);
     let (_, body) = call(&h.app, get("/chats?search=Car&offset=0")).await;
@@ -960,10 +981,7 @@ async fn chats_list_contract() {
     let (status, body) = call(&h.app, get("/chats?limit=101&offset=-1")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body["code"], "VALIDATION_ERROR");
-    assert_eq!(
-        body["message"],
-        "limit: must be no greater than 100; offset: must be no less than 0."
-    );
+    assert_eq!(body["message"], "limit must be between 1 and 100");
 }
 
 #[tokio::test]
@@ -976,7 +994,7 @@ async fn chat_messages_contract() {
     let r = &body["results"];
     assert_eq!(
         r["pagination"],
-        serde_json::json!({"limit": 50, "offset": 0, "total": 3})
+        serde_json::json!({"limit": 25, "offset": 0, "total": 3})
     );
     assert_eq!(r["chat_info"]["name"], "Bob Smith");
     let data = r["data"].as_array().unwrap();
@@ -1081,8 +1099,8 @@ async fn chat_actions_validate_then_need_login() {
         post_json(&format!("/chat/{jid}/pin"), r#"{"pinned":true}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
 
     // History: count range, then an anchor, then login.
     let (status, body) = call(
@@ -1099,7 +1117,7 @@ async fn chat_actions_validate_then_need_login() {
         "chat has no stored messages yet; nothing to anchor the history sync request on"
     );
     let (status, _) = call(&h.app, post_json(&format!("/chat/{jid}/history"), "")).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::CONFLICT);
 }
 
 // ---- /message/{id}/* ----
@@ -1136,11 +1154,11 @@ async fn message_endpoints_validate_then_need_login() {
             ),
         )
         .await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{action}");
-        assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+        assert_eq!(status, StatusCode::CONFLICT, "{action}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY");
     }
     let (status, _) = call(&h.app, get("/message/M1/download?phone=628222")).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::CONFLICT);
 
     // A malformed body is a 500, like GOWA's panic on Bind().Body.
     let (status, body) = call(&h.app, post_json("/message/M1/revoke", "{")).await;
@@ -1206,15 +1224,15 @@ async fn message_forward_checks_storage_first() {
             .starts_with("duration must be one of")
     );
     let (status, _) = call(&h.app, forward("M1", r#"{"phone":"628333"}"#)).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::CONFLICT);
 }
 
 // ---- /group/* ----
 
 async fn expect_login(h: &Harness, req: Request<Body>) {
     let (status, body) = call(&h.app, req).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
-    assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
 }
 
 #[tokio::test]
@@ -1451,8 +1469,8 @@ async fn send_presence_contract() {
         ),
     ] {
         let (status, resp) = call(&h.app, post_json(path, body)).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
-        assert_eq!(resp["code"], "AUTHENTICATION_ERROR");
+        assert_eq!(status, StatusCode::CONFLICT, "{path}");
+        assert_eq!(resp["code"], "DEVICE_NOT_READY");
     }
 }
 
@@ -1532,8 +1550,8 @@ async fn send_poll_contract() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(resp["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(resp["code"], "DEVICE_NOT_READY");
 }
 
 #[tokio::test]
@@ -1548,8 +1566,8 @@ async fn user_business_and_newsletters_contract() {
         "/user/my/newsletters",
     ] {
         let (status, body) = call(&h.app, get(path)).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
-        assert_eq!(body["code"], "AUTHENTICATION_ERROR", "{path}");
+        assert_eq!(status, StatusCode::CONFLICT, "{path}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY", "{path}");
     }
 }
 
@@ -1576,8 +1594,8 @@ async fn call_reject_contract() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
 }
 
 #[tokio::test]
@@ -1665,8 +1683,8 @@ async fn newsletter_contract() {
             post_json(path, r#"{"newsletter_id":"1@newsletter"}"#)
         };
         let (status, body) = call(&h.app, req).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
-        assert_eq!(body["code"], "AUTHENTICATION_ERROR", "{path}");
+        assert_eq!(status, StatusCode::CONFLICT, "{path}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY", "{path}");
     }
 }
 
@@ -1692,8 +1710,8 @@ async fn newsletter_live_updates_contract() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(body["code"], "AUTHENTICATION_ERROR");
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
 
     let delete = |uri: &str| {
         axum::http::Request::builder()
@@ -1861,7 +1879,7 @@ async fn scheduling_a_send_validates_then_stores_without_a_session() {
     for (path, msg) in [
         (
             "/send/schedules?limit=101",
-            "limit: must be no greater than 100.",
+            "limit must be between 1 and 100",
         ),
         (
             "/send/schedules?status=bogus",
@@ -1871,10 +1889,7 @@ async fn scheduling_a_send_validates_then_stores_without_a_session() {
             "/send/schedules?message_type=bogus",
             "message_type: must be a valid value.",
         ),
-        (
-            "/send/schedules?offset=-1",
-            "offset: must be no less than 0.",
-        ),
+        ("/send/schedules?offset=-1", "offset must be >= 0"),
     ] {
         let (status, body) = call(&h.app, get(path)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
@@ -2007,5 +2022,227 @@ async fn forward_can_be_scheduled_after_the_storage_checks() {
         post_json("/message/M1/forward", r#"{"phone":"628333"}"#),
     )
     .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn v10_app_info_and_prometheus_metrics() {
+    let h = harness().await;
+    let (status, body) = call(&h.app, get("/app/info")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["results"]["login_code_body"], true);
+    assert_eq!(body["results"]["device_proxy"], true);
+    assert_eq!(body["results"]["scheduled_sends"], true);
+    assert_eq!(body["results"]["statics_require_auth"], false);
+    assert_eq!(body["results"]["voip"]["enabled"], false);
+    assert_eq!(body["results"]["voice_calls"], false);
+
+    let (status, text) = raw(&h.app, get("/metrics")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(text.contains("gowa_device_connected{device_id=\"default\"} 0"));
+    assert!(text.contains("gowa_webhook_deliveries_total{result=\"success\"}"));
+    assert!(text.contains("gowa_send_idempotent_replays_total"));
+}
+
+#[tokio::test]
+async fn v10_device_proxy_roundtrip_and_validation() {
+    let h = harness().await;
+    let (status, body) = call(&h.app, get("/devices/default/proxy")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["results"]["proxy_url"], "");
+    assert_eq!(body["results"]["effective_proxy_url"], "");
+
+    let (status, body) = call(
+        &h.app,
+        req(
+            "PUT",
+            "/devices/default/proxy",
+            r#"{"proxy_url":"socks5://alice:secret@proxy.example.com:1080"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let masked = body["results"]["proxy_url"].as_str().unwrap();
+    assert!(
+        !masked.contains("secret"),
+        "credentials must be masked: {masked}"
+    );
+    assert!(masked.contains("proxy.example.com:1080"));
+
+    // Invalid proxy scheme rejected with 400.
+    let (status, _) = call(
+        &h.app,
+        req(
+            "PUT",
+            "/devices/default/proxy",
+            r#"{"proxy_url":"ftp://bad"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn v10_strict_pagination_and_new_endpoints() {
+    let h = harness().await;
+    // Empty/zero limit rejected with 400 on DB lists.
+    assert_eq!(
+        call(&h.app, get("/chats?limit=0")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(&h.app, get("/chats?limit=")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(&h.app, get("/chats?archived=")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(&h.app, get("/call/logs?limit=0")).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // /call/logs returns v10 paginated empty list.
+    let (status, body) = call(&h.app, get("/call/logs")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["results"]["data"], serde_json::json!([]));
+    assert_eq!(body["results"]["pagination"]["limit"], 25);
+    assert_eq!(body["results"]["pagination"]["total"], 0);
+
+    // New endpoints require login (409 DEVICE_NOT_READY).
+    let (status, body) = call(
+        &h.app,
+        post_json("/chat/628123@s.whatsapp.net/read", r#"{"read":false}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+
+    let (status, body) = call(
+        &h.app,
+        post_json("/message/M1/pin", r#"{"phone":"628123","duration":86400}"#),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+
+    let (status, body) = call(&h.app, post_json("/user/block", r#"{"phone":"628123"}"#)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+
+    let (status, body) = call(&h.app, get("/user/my/blocklist")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+}
+
+#[tokio::test]
+async fn v10_voip_routes_gated_by_config_and_status() {
+    // Default harness has voip_enabled = false → /call/status is 404.
+    let h = harness().await;
+    assert_eq!(
+        call(&h.app, get("/call/status")).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Build router with voip_enabled = true and statics_require_auth = true.
+    let dir = tempfile::tempdir().unwrap();
+    let qr_dir = dir.path().join("statics/qrcode");
+    std::fs::create_dir_all(&qr_dir).unwrap();
+    std::fs::write(qr_dir.join("probe.png"), b"png").unwrap();
+    let db = ruwa_gateway::storage::Db::open(":memory:").unwrap();
+    let devices = ruwa_gateway::device::DeviceManager::bootstrap(
+        ruwa_gateway::device::DeviceOptions {
+            root: dir.path().join("storages/devices"),
+            qr_dir,
+            os: "Chrome".into(),
+            media_dir: dir.path().join("statics/media"),
+            auto_download_media: false,
+            ignore_status_media: false,
+            all_device_receipts: false,
+            auto_reject_call: false,
+            auto_mark_read: false,
+            auto_reply: String::new(),
+            presence: Default::default(),
+            proxy: None,
+            include_outgoing: false,
+        },
+        db.clone(),
+        ruwa_gateway::webhook::Dispatcher::new(Default::default()).unwrap(),
+    )
+    .await
+    .unwrap();
+    let state = AppState {
+        scheduler: ruwa_gateway::usecase::schedule::ScheduleService::new(
+            ruwa_gateway::storage::schedule::ScheduleStore::new(db.clone()),
+            dir.path().join("storages/scheduled"),
+        ),
+        call_logs: devices.call_logs().clone(),
+        idempotency: ruwa_gateway::http::idempotency::IdempotencyCache::new(),
+        voip: devices.voip().clone(),
+        ui: ruwa_gateway::ui::UiAsset::new(ruwa_gateway::ui::UiConfig {
+            enabled: false,
+            auto_update: false,
+            repo: String::new(),
+            asset_name: String::new(),
+            update_interval: std::time::Duration::from_secs(3600),
+            github_token: String::new(),
+            pinned_sha256: String::new(),
+            api_base: String::new(),
+            cache_dir: dir.path().join("storages/ui"),
+        }),
+        credentials: Arc::new(cred()),
+        devices,
+        settings: Arc::new(Settings {
+            account_validation: true,
+            os: "Chrome".into(),
+            base_path: String::new(),
+            cors_allowed_origins: vec![],
+            trusted_proxies: vec![],
+            statics_require_auth: true,
+            voip_enabled: true,
+        }),
+    };
+    let app = router(state);
+
+    // APP_STATICS_REQUIRE_AUTH=true blocks unauthenticated /statics.
+    assert_eq!(
+        raw(&app, get("/statics/qrcode/probe.png")).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        raw(&app, authed(get("/statics/qrcode/probe.png"))).await.0,
+        StatusCode::OK
+    );
+
+    // /app/info advertises native VoIP.
+    let (status, body) = call(&app, authed(get("/app/info"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["results"]["voip"]["enabled"], true);
+    assert_eq!(body["results"]["voip"]["state"], "available");
+    assert_eq!(body["results"]["voice_calls"], true);
+
+    // /call/status returns idle.
+    let (status, body) = call(&app, authed(get("/call/status"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["results"]["state"], "idle");
+
+    // /call/audio without WebSocket upgrade returns 426.
+    assert_eq!(
+        raw(
+            &app,
+            authed(get("/call/audio?device_id=default&call_id=c1"))
+        )
+        .await
+        .0,
+        StatusCode::UPGRADE_REQUIRED
+    );
+
+    // /call/recording when none exists returns 404.
+    assert_eq!(
+        call(&app, authed(get("/call/recording?call_id=missing")))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
 }

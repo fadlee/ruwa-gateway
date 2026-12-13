@@ -138,10 +138,20 @@ async fn participants(
     Extension(Device(device)): Extension<Device>,
     Query(q): Q,
 ) -> ApiResult<Response> {
+    let (limit, offset) = crate::http::pagination::parse_collection_page(&q)?;
     let group_id = q_group(&q);
     require_group_id(&group_id)?;
     let res = g::participants(&device, &group_id, av(&state)).await?;
-    Ok(response::success("Success getting group participants", res))
+    let page = crate::http::pagination::paginate(res.participants, limit, offset);
+    Ok(response::success(
+        "Success getting group participants",
+        serde_json::json!({
+            "group_id": res.group_id,
+            "name": res.name,
+            "data": page.data,
+            "pagination": page.pagination,
+        }),
+    ))
 }
 
 /// GOWA `formulaAfterSeparator`.
@@ -307,12 +317,13 @@ async fn requests(
     Extension(Device(device)): Extension<Device>,
     Query(q): Q,
 ) -> ApiResult<Response> {
+    let (limit, offset) = crate::http::pagination::parse_collection_page(&q)?;
     let group_id = q_group(&q);
     require_group_id(&group_id)?;
     let res = g::join_requests(&device, &group_id, av(&state)).await?;
     Ok(response::success(
         "Success getting list requested participants",
-        res,
+        crate::http::pagination::paginate(res, limit, offset),
     ))
 }
 

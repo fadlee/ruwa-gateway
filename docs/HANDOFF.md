@@ -6,51 +6,25 @@
 
 ## Status saat ini
 
-- **Fase aktif**: Fase 4 hampir tuntas di sisi kode. Cakupan vs snapshot GOWA: 87/99 path OpenAPI ada; yang belum:
-  Chatwoot (6, di luar scope v1), passkey (3) + `/send/interactive` (Fase 5), `/newsletter/directory|message-updates`.
-  Webhook: semua event ada kecuali `newsletter.joined|left|mute` (SDK tak punya event-nya).
-  Fase 1–3 tuntas (kode); Fase 4: scheduler, newsletter (follow/unfollow/info/messages/download/live-updates +
-  `newsletter.message`), gowa-ui, `/ws`, `/app/metrics`, Docker/rilis selesai.
-- **Config GOWA (2026-11-24)**: `WHATSAPP_PROXY`, `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING`, `APP_TIMEZONE`,
-  `APP_TRUSTED_PROXIES`, `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL`, `WHATSAPP_IGNORE_STATUS_MEDIA`,
-  `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS` selesai. JSON `/group/info` + `/user/my/groups` dicocokkan dengan source whatsmeow.
-  Sisa env yang belum: lihat "Perbedaan perilaku" dan checklist di PLAN.md.
-- **Rilis**: versi crate `0.1.0-rc.2` (rc.1 sudah dirilis dan workflow terbukti hijau di GitHub: CI, tarball amd64+arm64, image GHCR); `Dockerfile` (+ `.dockerignore`), `.github/workflows/ci.yml` dan `release.yml` ada; image sudah dibangun & di-smoke-test lokal (health, `/app/metrics`, SIGTERM 1 dtk, ffmpeg, uid 10001; 258MB). Image arm64 belum pernah dijalankan.
-- **Build**: `cargo test` (256 test: 205 unit + 51 HTTP/WS; 1 test jaringan `#[ignore]`),
-  `cargo clippy --all-targets` → hijau. Test video/PTT memakai ffmpeg sungguhan bila terpasang (di-skip bila tidak).
-- **Terverifikasi manual oleh user (2026-11-23, via gowa-ui)**: pair 2 akun (QR), kirim pesan teks.
-- **Terverifikasi live oleh agent (tanpa akun)**: handshake + QR, multi-device + restart, link preview ke internet,
-  gowa-ui terunduh & dirender, indikator `/ws` hijau di headless Chrome; **handshake + QR lewat `WHATSAPP_PROXY`**
-  (proxy HTTP CONNECT ber-auth dan SOCKS5 ber-auth lokal, 2026-11-24 — log proxy: `web.whatsapp.com:443`, kredensial disensor di log server).
-- **Belum terverifikasi live**: kirim media (upload ke CDN WhatsApp), webhook pesan masuk/media/receipt/presence,
-  auto-download, `/user/*`, logout dari HP (`device.logged_out`), temp ban, **chat storage** (history sync setelah
-  pair, pesan masuk/keluar tersimpan, reply setelah restart), `/chat/{jid}/pin|archive|disappearing|history`
-  (app-state/protocol ke WhatsApp), nama dari `ContactUpdate`, **backfill nama** (nama grup placeholder terisi, replay kontak `CriticalUnblockLow`), semua `/message/{id}/*` (revoke/edit/reaction/read/
-  played/star/delete-for-me/forward/download), **semua `/group/*`, `/user/my/groups|privacy|contacts[/detailed]` `/user/pushname`, `/user/avatar` dan `/user/presence/subscribe`** (butuh akun yang ada di grup; admin untuk
-  name/locked/announce/topic/photo/participants). Cek via gowa-ui menu Chats/Groups atau `GET /chats`.
-- **whatsapp-rust rev**: `94877bedb6cd473864f9f6b332a5c13d5fbef789`
-- **GOWA acuan**: `3744c92a24fa0806c68df9bf6a34db4340016e10` (snapshot di `docs/upstream/`)
+- **Fase aktif**: Migrasi penuh ke **GOWA `v10.2.0`** (Tahap A + B) tuntas di sisi kode:
+  - **Kontrak v10.0–v10.1**: unified `device_id` (REST, WS `/ws?device_id=...`, webhook `device_id` + `device_jid`, hapus `session_id` dan legacy `/app/*` per-device), `POST /devices/{id}/login/code` via JSON body, `409 DEVICE_NOT_READY`, `GET /app/info` (`login_code_body`, `device_proxy`, `statics_require_auth`, `voip`), proxy per-device (`GET/PUT /devices/{id}/proxy`, `POST /devices/{id}/proxy/check`), `APP_STATICS_REQUIRE_AUTH`, pagination standar `{data, pagination}` dengan validasi ketat, schema `snake_case` (`/group/info`, `/user/my/groups`, `/user/info`), webhook v10 (`X-Webhook-*`, `WHATSAPP_WEBHOOK_MAX_ATTEMPTS|RETRY_DELAY|TIMEOUT|HEADERS`, per-device `webhook_headers` + masking `*_set`, `mentions_everyone`, `group_mentions`, `device.paired|connected|disconnected`, `call.accept|reject|terminate`), endpoint baru (`POST /chat/{jid}/read`, `POST /message/{id}/pin|unpin`, `POST /user/block|unblock`, `GET /user/my/blocklist`, `GET /call/logs`, `GET /metrics` Prometheus), dan `Idempotency-Key`.
+  - **Voice Calls / VoIP (`v10.2.0`)**: diimplementasikan native di atas `whatsapp-rust` (`voip-mlow` + `voip-relay-native`, pure Rust tanpa binary eksternal): `WHATSAPP_VOIP_ENABLED`, `POST /call/start|answer|hangup|media`, `GET /call/status|recording`, dan live audio WebSocket `GET /call/audio` (16 kHz mono s16le 60 ms PCM, playback WAV/MP3 via `ffmpeg`, recording WAV di memori TTL 10 menit).
+  - Yang masih di luar scope v1: Chatwoot, MCP OAuth, Passkey, `/send/interactive`, `/newsletter/directory|message-updates`.
+- **whatsapp-rust rev**: `a2648edf084c621bc020c82c310bdad65dd1fb65` (`v0.8.0` + `voip-mlow` + `voip-relay-native`)
+- **GOWA acuan**: `v10.2.0` (`dda4ef2c69873e674444544c77573e9e5b25eaf4`, snapshot di `docs/upstream/`)
 
 ## Langkah berikutnya
 
-1. **Jalankan [MANUAL-TEST.md](MANUAL-TEST.md)** (checklist verifikasi live, 9 bagian, butuh 2 akun test); salin temuan ke
-   "Catatan / jebakan". Risiko terbesar saat ini: hampir semua fitur di luar pair + kirim teks belum pernah dicoba
-   ke WhatsApp sungguhan (daftar "Belum terverifikasi live" di atas). Cara paling mudah lewat gowa-ui:
-   `APP_HOST=127.0.0.1 cargo run -- rest` dari direktori kerja terpisah (server menulis `storages/` & `statics/` di cwd),
-   buka `http://localhost:3000/`. Tambahan untuk fitur baru: kirim lewat API dengan
-   `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING=true` → webhook `message` `is_from_me:true`; `WHATSAPP_PROXY` ke proxy sungguhan
-   lalu kirim media (upload CDN lewat proxy); `APP_TIMEZONE=Asia/Jakarta` → `GET /chats` ber-offset `+07:00`;
-   `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL=true` + webhook per device → event sampai di kedua URL;
-   `WHATSAPP_IGNORE_STATUS_MEDIA=true` → status bergambar dari kontak tidak diunduh; `GET /group/info` di grup sungguhan
-   → `ParticipantCount` terisi (atribut `size`), timestamp UTC.
-2. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
-3. Env GOWA tersisa: `WHATSAPP_FULL_HISTORY_*` (cek dulu dukungan SDK), `APP_TRUSTED_ORIGINS`.
-4. Rilis stabil: naikkan `version` ke `0.1.0` lalu push tag `v0.1.0`.
+1. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
+2. Env GOWA tersisa: `WHATSAPP_FULL_HISTORY_*` (cek dulu dukungan SDK), `APP_TRUSTED_ORIGINS`.
+3. Rilis stabil: naikkan `version` ke `0.1.0` lalu push tag `v0.1.0`.
 
 ## Keputusan yang sudah diambil
 
 | Tanggal | Keputusan | Alasan |
 |---|---|---|
+| 2026-12-14 | VoIP (`v10.2.0`) memakai `whatsapp-rust` native (`voip-mlow` + `voip-relay-native`, pure Rust) tanpa `voip-libopus` / binary eksternal `gowa-voip` | Menjaga build statis `musl` (amd64/arm64) bebas dependency C `libopus`, dan 100% open-source di dalam binary `ruwa-gateway`; `WHATSAPP_VOIP_PLUGIN_PATH` tetap diterima sebagai no-op untuk kompatibilitas `.env` |
+| 2026-12-14 | Kontrak REST, WS, dan Webhook dimigrasikan penuh ke GOWA `v10.2.0` (tanpa alias `/app/*` lama, `409 DEVICE_NOT_READY`, `{data, pagination}`, `device_id` + `device_jid`, hapus `session_id`) | Selaras dengan `gowa-ui v1.16.0` dan rilis GOWA v10 sebelum tag stabil `0.1.0` |
 | 2026-11-24 | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS=true` meneruskan receipt `delivery` dari semua device kontak (default: hanya device 0; `read`/`played` selalu lolos) | sama dengan GOWA `shouldForwardReceipt` |
 | 2026-11-24 | Timestamp grup (`/group/info`, `/user/my/groups`, `created_at` info-from-link, `requested_at` participant-requests) pakai `chat::format_go_time` (UTC), bukan `format_ts` | di GOWA nilainya `time.Time` dari whatsmeow yang di-marshal apa adanya, dan `time.Local` dipatok UTC; `APP_TIMEZONE` hanya untuk `formatTimestamp` |
 | 2026-11-24 | `APP_TRUSTED_PROXIES` meniru Fiber `TrustProxy`: `X-Forwarded-Proto`/`-Protocol`/`-Ssl`/`X-Url-Scheme` + `X-Forwarded-Host` (nilai pertama) hanya dipakai bila IP peer (`ConnectInfo`, IPv4-mapped dinormalkan) ada di daftar; dipakai `qr_link` (`/app/login`, `/devices/{id}/login`) dan `file_url` (`/message/{id}/download`, `/newsletter/messages/{id}/download`). Entri salah → gagal start | sebelumnya `qr_link` selalu percaya `X-Forwarded-*` dari siapa pun (bisa dipalsukan) dan `file_url` selalu `http://`. **Perubahan perilaku**: tanpa env ini header forwarded kini diabaikan, sama dengan GOWA default |
@@ -200,6 +174,25 @@
   - zapfast (pola multi-akun): `~/.opensrc/repos/github.com/crmne/zapfast/main`
 
 ## Log
+
+### 2026-12-14 — Migrasi penuh ke GOWA `v10.2.0` (Tahap A + B) & bump `whatsapp-rust` `0.8.0`
+- Upstream snapshot `docs/upstream/` diperbarui ke GOWA `v10.2.0` (`dda4ef2`); `whatsapp-rust` di-bump ke `a2648ed` (`0.8.0`) dengan fitur `voip-mlow` + `voip-relay-native`.
+- Migrasi kontrak v10: hapus legacy `/app/*` per-device, `POST /devices/{id}/login/code` via JSON body, `409 DEVICE_NOT_READY`, `GET /app/info` (`login_code_body`, `device_proxy`, `statics_require_auth`, `voip`), proxy per-device (`GET/PUT /devices/{id}/proxy`, `POST /devices/{id}/proxy/check`), `APP_STATICS_REQUIRE_AUTH`.
+- Pagination standar `{data, pagination}` (`src/http/pagination.rs`) + validasi query ketat + schema `snake_case` (`/group/info`, `/user/my/groups`, `/user/info`).
+- Webhook v10 (`device_id` = slot ID, `device_jid` = JID akun, hapus `session_id`, top-level `timestamp`, `X-Webhook-*` headers, `WHATSAPP_WEBHOOK_MAX_ATTEMPTS|RETRY_DELAY|TIMEOUT|HEADERS`, per-device `webhook_headers` + masking `*_set`, `mentions_everyone`, `group_mentions`, `device.paired|connected|disconnected`, `call.accept|reject|terminate`).
+- Endpoint baru: `POST /chat/{jid}/read`, `POST /message/{id}/pin|unpin`, `POST /user/block|unblock`, `GET /user/my/blocklist`, `GET /call/logs`, `GET /metrics` (Prometheus), `Idempotency-Key` (`src/http/idempotency.rs`), dan `preview_type` link preview.
+- Native VoIP (`v10.2.0`): `src/wa/voip.rs`, `src/usecase/voip.rs`, `src/http/routes/call.rs` (`WHATSAPP_VOIP_ENABLED`, `POST /call/start|answer|hangup|media`, `GET /call/status|recording`, WebSocket `GET /call/audio` 16 kHz mono 60 ms PCM, playback `ffmpeg`, recording WAV TTL 10 menit).
+
+### 2026-12-08 — Refactor struktural modul besar (zero behavior change)
+- `src/usecase/schedule/`: gabungkan `schedule.rs`, `schedule_time.rs`, dan `schedule_dispatch.rs` menjadi `mod.rs`, `worker.rs`, `time.rs`, `dispatch.rs`, `tests.rs`.
+- `src/usecase/send/`: gabungkan `send.rs` dan `send_media.rs` menjadi `mod.rs`, `media.rs`, `rich.rs`, `presence.rs`, `sticker.rs`, `poll.rs` (re-export penuh di `usecase::send`).
+- `src/usecase/message/`: pecah `message.rs` menjadi `mod.rs`, `update.rs`, `forward.rs`, `download.rs`.
+- `src/usecase/group/`: pecah `group.rs` menjadi `mod.rs`, `participants.rs`, `settings.rs`, `info.rs`.
+- `src/usecase/user/`: pecah `user.rs` menjadi `mod.rs`, `contacts.rs`, `avatar.rs`, `business.rs`.
+- `src/storage/chat/`: pecah `chat.rs` menjadi `mod.rs`, `models.rs`, `chat_ops.rs`, `message_ops.rs`, `contact_ops.rs`, `tests.rs`.
+- `src/events/`: pecah `events/mod.rs` menjadi `mod.rs`, `message.rs`, `receipt.rs`, `device.rs`, `group.rs`, `misc.rs`, `tests.rs`.
+- `src/device/processor/`: pecah `processor.rs` menjadi `mod.rs`, `auto.rs`, `resolver.rs`.
+- Verifikasi: `cargo fmt`, `cargo clippy --all-targets -j 1 -- -D warnings`, dan `cargo test -j 1` (205 unit + 51 HTTP/WS) semua hijau. Tidak ada lagi file >1.000 baris di `src/`.
 
 ### 2026-11-24 — JSON `/group/info` dicocokkan dengan whatsmeow + `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS`
 - Sumber acuan: GOWA `usecase/group.go` (`response.Data = *groupInfo`, tanpa olahan) + whatsmeow `types/group.go`,

@@ -10,6 +10,8 @@ pub mod auth;
 pub mod device_scope;
 pub mod extract;
 pub mod forwarded;
+pub mod idempotency;
+pub mod pagination;
 pub mod response;
 pub mod routes;
 
@@ -37,6 +39,10 @@ pub struct Settings {
     pub cors_allowed_origins: Vec<String>,
     /// `APP_TRUSTED_PROXIES`.
     pub trusted_proxies: Vec<ipnet::IpNet>,
+    /// `APP_STATICS_REQUIRE_AUTH`.
+    pub statics_require_auth: bool,
+    /// `WHATSAPP_VOIP_ENABLED`.
+    pub voip_enabled: bool,
 }
 
 #[derive(Clone)]
@@ -46,6 +52,9 @@ pub struct AppState {
     pub settings: Arc<Settings>,
     pub ui: crate::ui::UiAsset,
     pub scheduler: crate::usecase::schedule::ScheduleService,
+    pub call_logs: crate::storage::call_log::CallLogStore,
+    pub idempotency: idempotency::IdempotencyCache,
+    pub voip: crate::usecase::voip::VoipManager,
 }
 
 /// Builds the full router.
@@ -59,13 +68,17 @@ pub fn router(state: AppState) -> Router {
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| "statics".into());
 
-    let scoped = routes::app::scoped()
-        .merge(routes::call::router())
+    let send_routes = routes::send::router().layer(middleware::from_fn_with_state(
+        state.clone(),
+        idempotency::middleware,
+    ));
+
+    let scoped = routes::call::router(state.settings.voip_enabled)
         .merge(routes::chat::router())
         .merge(routes::group::router())
         .merge(routes::message::router())
         .merge(routes::newsletter::router())
-        .merge(routes::send::router())
+        .merge(send_routes)
         .merge(routes::user::router())
         .merge(routes::ws::router())
         .layer(middleware::from_fn_with_state(
@@ -73,18 +86,24 @@ pub fn router(state: AppState) -> Router {
             device_scope::resolve,
         ));
 
-    let authed = Router::new()
+    let mut authed = Router::new()
         .route("/", get(dashboard))
         .merge(routes::app::unscoped())
         .merge(routes::devices::router())
-        .merge(scoped)
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            auth::basic_auth,
-        ));
+        .merge(scoped);
+    if state.settings.statics_require_auth {
+        authed = authed.nest_service("/statics", ServeDir::new(statics_dir.clone()));
+    }
+    let authed = authed.layer(middleware::from_fn_with_state(
+        state.clone(),
+        auth::basic_auth,
+    ));
 
-    let api = Router::new()
-        .nest_service("/statics", ServeDir::new(statics_dir))
+    let mut api = Router::new();
+    if !state.settings.statics_require_auth {
+        api = api.nest_service("/statics", ServeDir::new(statics_dir));
+    }
+    let api = api
         .merge(authed)
         .fallback(response::not_found)
         .with_state(state.clone());
@@ -143,5 +162,7 @@ fn cors(origins: &[String]) -> CorsLayer {
             HeaderName::from_static("accept"),
             HeaderName::from_static("authorization"),
             HeaderName::from_static("x-device-id"),
+            HeaderName::from_static("idempotency-key"),
+            HeaderName::from_static("x-call-token"),
         ])
 }

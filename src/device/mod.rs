@@ -73,6 +73,8 @@ pub struct DeviceManager {
     opts: DeviceOptions,
     registry: Registry,
     chats: ChatStore,
+    call_logs: crate::storage::call_log::CallLogStore,
+    voip: crate::usecase::voip::VoipManager,
     devices: RwLock<BTreeMap<String, Arc<DeviceInstance>>>,
     events: mpsc::UnboundedSender<processor::Job>,
     hub: hub::Hub,
@@ -116,10 +118,14 @@ impl DeviceManager {
         std::fs::create_dir_all(&opts.media_dir)?;
 
         let (tx, rx) = mpsc::unbounded_channel();
+        let call_logs = crate::storage::call_log::CallLogStore::new(db.clone());
+        let voip = crate::usecase::voip::VoipManager::new();
         let manager = Arc::new(Self {
             opts,
             registry: Registry::new(db.clone()),
             chats: ChatStore::new(db),
+            call_logs: call_logs.clone(),
+            voip: voip.clone(),
             devices: RwLock::new(BTreeMap::new()),
             events: tx,
             hub: hub::Hub::default(),
@@ -138,6 +144,8 @@ impl DeviceManager {
                 presence_on_connect: manager.opts.presence.on_connect.clone(),
             },
             manager.hub.clone(),
+            call_logs,
+            voip,
         ));
 
         let mut records = manager.registry.all().await?;
@@ -181,6 +189,14 @@ impl DeviceManager {
     /// Dashboard event hub (`/ws`).
     pub fn hub(&self) -> &hub::Hub {
         &self.hub
+    }
+
+    pub fn call_logs(&self) -> &crate::storage::call_log::CallLogStore {
+        &self.call_logs
+    }
+
+    pub fn voip(&self) -> &crate::usecase::voip::VoipManager {
+        &self.voip
     }
 
     pub fn options(&self) -> &DeviceOptions {

@@ -1,0 +1,2 @@
+ALTER TABLE devices ADD COLUMN proxy_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE devices ADD COLUMN webhook_headers TEXT NOT NULL DEFAULT '{}';

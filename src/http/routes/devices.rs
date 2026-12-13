@@ -1,6 +1,8 @@
 //! `/devices/*` endpoints (GOWA `ui/rest/device.go`). Not behind the device
 //! middleware: the slot comes from the path.
 
+use std::collections::HashMap;
+
 use axum::{
     Router,
     extract::{Path, Query, State},
@@ -12,12 +14,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::app::qr_link;
-use crate::http::extract::Body;
+use crate::http::{extract::Body, pagination};
 use crate::{
     error::{ApiError, ApiResult},
     http::{AppState, forwarded::PublicOrigin, response},
     storage::registry::DeviceWebhook,
     usecase::{self, device as dev},
+    wa::proxy::ProxyUrl,
 };
 
 pub fn router() -> Router<AppState> {
@@ -33,6 +36,8 @@ pub fn router() -> Router<AppState> {
             "/devices/{device_id}/webhook",
             get(get_webhook).patch(update_webhook),
         )
+        .route("/devices/{device_id}/proxy", get(get_proxy).put(set_proxy))
+        .route("/devices/{device_id}/proxy/check", post(check_proxy))
 }
 
 fn bad_request(message: &str) -> ApiError {
@@ -49,15 +54,22 @@ async fn views(state: &AppState) -> Vec<dev::DeviceView> {
         .collect()
 }
 
-async fn list(State(state): State<AppState>) -> Response {
-    let devices: Vec<_> = state
-        .devices
-        .list()
-        .await
-        .iter()
-        .map(|d| dev::view(d))
-        .collect();
-    response::success("List devices", devices)
+async fn list(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let (limit, offset) = pagination::parse_collection_page(&q)?;
+    let mut devices = state.devices.list().await;
+    devices.sort_by(|a, b| {
+        a.created_at()
+            .cmp(&b.created_at())
+            .then_with(|| a.id().cmp(b.id()))
+    });
+    let views: Vec<_> = devices.iter().map(|d| dev::view(d)).collect();
+    Ok(response::success(
+        "List devices",
+        pagination::paginate(views, limit, offset),
+    ))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -68,6 +80,8 @@ struct AddRequest {
     webhook_secret: String,
     webhook_events: String,
     webhook_insecure_skip_verify: bool,
+    webhook_headers: std::collections::BTreeMap<String, String>,
+    proxy_url: String,
 }
 
 async fn add(
@@ -75,22 +89,37 @@ async fn add(
     body: Result<Body<AddRequest>, ApiError>,
 ) -> ApiResult<Response> {
     let Body(req) = body.map_err(|_| bad_request("Invalid request body"))?;
+    let proxy_raw = req.proxy_url.trim();
+    if !proxy_raw.is_empty() {
+        ProxyUrl::parse(proxy_raw).map_err(ApiError::validation)?;
+    }
     let device = state
         .devices
         .create(&req.device_id)
         .await
         .map_err(ApiError::internal)?;
 
+    if !proxy_raw.is_empty() {
+        device.set_proxy(proxy_raw).await.map_err(|e| {
+            ApiError::internal(format!(
+                "device {} created but proxy could not be saved: {e}",
+                device.id()
+            ))
+        })?;
+    }
+
     let has_webhook = !req.webhook_url.is_empty()
         || !req.webhook_secret.is_empty()
         || !req.webhook_events.is_empty()
-        || req.webhook_insecure_skip_verify;
+        || req.webhook_insecure_skip_verify
+        || !req.webhook_headers.is_empty();
     if has_webhook {
         let hook = DeviceWebhook {
             webhook_url: Some(req.webhook_url.clone()),
             webhook_secret: req.webhook_secret.clone(),
             webhook_events: req.webhook_events.clone(),
             webhook_insecure_skip_verify: req.webhook_insecure_skip_verify,
+            webhook_headers: req.webhook_headers.clone(),
         };
         device.set_webhook(hook).await.map_err(|e| {
             ApiError::internal(format!(
@@ -110,7 +139,8 @@ async fn add(
     });
     if has_webhook {
         result["webhook_url"] = req.webhook_url.into();
-        result["webhook_secret"] = req.webhook_secret.into();
+        result["webhook_secret_set"] = (!req.webhook_secret.is_empty()).into();
+        result["webhook_headers_set"] = (!req.webhook_headers.is_empty()).into();
         result["webhook_events"] = req.webhook_events.into();
         result["webhook_insecure_skip_verify"] = req.webhook_insecure_skip_verify.into();
     }
@@ -157,20 +187,21 @@ async fn login(
     ))
 }
 
-#[derive(Deserialize)]
-struct PhoneQuery {
-    #[serde(default)]
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct LoginCodeBody {
     phone: String,
 }
 
 async fn login_code(
     State(state): State<AppState>,
     Path(id): Path<String>,
-    Query(q): Query<PhoneQuery>,
+    body: Result<Body<LoginCodeBody>, ApiError>,
 ) -> ApiResult<Response> {
     let id = id.trim();
+    let Body(req) = body.map_err(|_| bad_request("Invalid request body"))?;
     let device = dev::ensure(&state.devices, id).await?;
-    let code = usecase::app::login_with_code(&state.devices, &device, q.phone.trim()).await?;
+    let code = usecase::app::login_with_code(&state.devices, &device, req.phone.trim()).await?;
     Ok(response::success(
         "Login with code started",
         json!({ "device_id": id, "pair_code": code }),
@@ -194,12 +225,19 @@ async fn logout(State(state): State<AppState>, Path(id): Path<String>) -> ApiRes
         format!("Device {id} logged out (slot kept)"),
         json!({ "device_id": id, "devices": views(&state).await }),
     );
-    Ok(response::success("Logout requested", Value::Null))
+    Ok(response::success(
+        "Logout requested",
+        json!({ "device_id": id }),
+    ))
 }
 
 async fn reconnect(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
-    dev::reconnect(&state.devices, id.trim()).await?;
-    Ok(response::success("Reconnect requested", Value::Null))
+    let id = id.trim();
+    dev::reconnect(&state.devices, id).await?;
+    Ok(response::success(
+        "Reconnect requested",
+        json!({ "device_id": id }),
+    ))
 }
 
 async fn status(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
@@ -212,7 +250,12 @@ async fn status(State(state): State<AppState>, Path(id): Path<String>) -> ApiRes
     };
     Ok(response::success(
         "Device status",
-        json!({ "device_id": id, "is_connected": connected, "is_logged_in": logged_in }),
+        json!({
+            "device_id": id,
+            "jid": device.jid().unwrap_or_default(),
+            "is_connected": connected,
+            "is_logged_in": logged_in,
+        }),
     ))
 }
 
@@ -220,9 +263,23 @@ async fn status(State(state): State<AppState>, Path(id): Path<String>) -> ApiRes
 #[serde(default)]
 struct WebhookRequest {
     webhook_url: Option<String>,
-    webhook_secret: String,
-    webhook_events: String,
-    webhook_insecure_skip_verify: bool,
+    webhook_secret: Option<String>,
+    webhook_events: Option<String>,
+    webhook_insecure_skip_verify: Option<bool>,
+    webhook_headers: Option<std::collections::BTreeMap<String, String>>,
+}
+
+fn validate_webhook_urls(raw: &str) -> ApiResult<()> {
+    for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let parsed = url::Url::parse(part)
+            .map_err(|_| ApiError::validation(format!("invalid webhook_url: {part}")))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(ApiError::validation(format!(
+                "webhook_url must use http or https: {part}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 async fn update_webhook(
@@ -235,16 +292,35 @@ async fn update_webhook(
     let Some(url) = req.webhook_url else {
         return Err(bad_request("webhook_url is required"));
     };
+    validate_webhook_urls(&url)?;
     let device = state
         .devices
         .get(id)
         .await
         .ok_or_else(|| ApiError::not_found("device not found"))?;
+    let prev = device.webhook();
+    let url_changed = prev.webhook_url.as_deref().unwrap_or_default().trim() != url.trim();
+    let webhook_secret = match req.webhook_secret {
+        Some(s) => s,
+        None if url_changed => String::new(),
+        None => prev.webhook_secret,
+    };
+    let webhook_headers = match req.webhook_headers {
+        Some(h) => h,
+        None if url_changed => Default::default(),
+        None => prev.webhook_headers,
+    };
+    let webhook_events = req.webhook_events.unwrap_or(prev.webhook_events);
+    let webhook_insecure_skip_verify = req
+        .webhook_insecure_skip_verify
+        .unwrap_or(prev.webhook_insecure_skip_verify);
+
     let hook = DeviceWebhook {
         webhook_url: Some(url.clone()),
-        webhook_secret: req.webhook_secret.clone(),
-        webhook_events: req.webhook_events.clone(),
-        webhook_insecure_skip_verify: req.webhook_insecure_skip_verify,
+        webhook_secret: webhook_secret.clone(),
+        webhook_events: webhook_events.clone(),
+        webhook_insecure_skip_verify,
+        webhook_headers: webhook_headers.clone(),
     };
     device
         .set_webhook(hook)
@@ -260,9 +336,10 @@ async fn update_webhook(
         json!({
             "device_id": id,
             "webhook_url": url,
-            "webhook_secret": req.webhook_secret,
-            "webhook_events": req.webhook_events,
-            "webhook_insecure_skip_verify": req.webhook_insecure_skip_verify,
+            "webhook_secret_set": !webhook_secret.is_empty(),
+            "webhook_headers_set": !webhook_headers.is_empty(),
+            "webhook_events": webhook_events,
+            "webhook_insecure_skip_verify": webhook_insecure_skip_verify,
         }),
     ))
 }
@@ -280,9 +357,181 @@ async fn get_webhook(State(state): State<AppState>, Path(id): Path<String>) -> A
         json!({
             "device_id": id,
             "webhook_url": hook.webhook_url.unwrap_or_default(),
-            "webhook_secret": hook.webhook_secret,
+            "webhook_secret_set": !hook.webhook_secret.is_empty(),
+            "webhook_headers_set": !hook.webhook_headers.is_empty(),
             "webhook_events": hook.webhook_events,
             "webhook_insecure_skip_verify": hook.webhook_insecure_skip_verify,
         }),
     ))
+}
+
+fn mask_proxy(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    ProxyUrl::parse(raw)
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| raw.to_owned())
+}
+
+fn effective_proxy_masked(state: &AppState, device_proxy: &str) -> String {
+    if !device_proxy.trim().is_empty() {
+        mask_proxy(device_proxy)
+    } else if let Some(global) = &state.devices.options().proxy {
+        global.url().to_string()
+    } else {
+        String::new()
+    }
+}
+
+async fn get_proxy(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Response> {
+    let id = id.trim();
+    let device = state
+        .devices
+        .get(id)
+        .await
+        .ok_or_else(|| ApiError::not_found("device not found"))?;
+    let own = device.proxy_url();
+    Ok(response::success(
+        "Device proxy retrieved",
+        json!({
+            "device_id": id,
+            "proxy_url": mask_proxy(&own),
+            "effective_proxy_url": effective_proxy_masked(&state, &own),
+            "reconnected": false,
+        }),
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct SetProxyRequest {
+    proxy_url: Option<String>,
+}
+
+async fn set_proxy(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Body<SetProxyRequest>, ApiError>,
+) -> ApiResult<Response> {
+    let id = id.trim();
+    let Body(req) = body.map_err(|_| bad_request("Invalid request body"))?;
+    let Some(raw) = req.proxy_url else {
+        return Err(ApiError::validation("proxy_url is required"));
+    };
+    let raw = raw.trim();
+    if !raw.is_empty() {
+        ProxyUrl::parse(raw).map_err(ApiError::validation)?;
+    }
+    let device = state
+        .devices
+        .get(id)
+        .await
+        .ok_or_else(|| ApiError::not_found("device not found"))?;
+    device
+        .set_proxy(raw)
+        .await
+        .map_err(|e| ApiError::internal(format!("failed to save device proxy: {e}")))?;
+
+    let mut reconnected = false;
+    if device.is_connected() || device.is_logged_in() {
+        let _guard = device.login_lock.lock().await;
+        if let Err(error) = device.start(&state.devices, None).await {
+            tracing::warn!(device = %id, %error, "reconnect after proxy update failed");
+        } else {
+            reconnected = true;
+        }
+    }
+
+    Ok(response::success(
+        "Device proxy updated",
+        json!({
+            "device_id": id,
+            "proxy_url": mask_proxy(raw),
+            "effective_proxy_url": effective_proxy_masked(&state, raw),
+            "reconnected": reconnected,
+        }),
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CheckProxyRequest {
+    proxy_url: Option<String>,
+}
+
+async fn check_proxy(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Result<Body<CheckProxyRequest>, ApiError>,
+) -> ApiResult<Response> {
+    let id = id.trim();
+    let device = state
+        .devices
+        .get(id)
+        .await
+        .ok_or_else(|| ApiError::not_found("device not found"))?;
+    let override_url = body
+        .ok()
+        .and_then(|Body(r)| r.proxy_url)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let parsed = if let Some(ref raw) = override_url {
+        Some(ProxyUrl::parse(raw).map_err(ApiError::validation)?)
+    } else {
+        let own = device.proxy_url();
+        if !own.trim().is_empty() {
+            Some(ProxyUrl::parse(&own).map_err(ApiError::validation)?)
+        } else {
+            state
+                .devices
+                .options()
+                .proxy
+                .as_ref()
+                .map(|p| p.url().clone())
+        }
+    };
+
+    let masked = parsed.as_ref().map(|p| p.to_string()).unwrap_or_default();
+    let started = std::time::Instant::now();
+    let check_res = tokio::task::spawn_blocking(move || -> Result<u16, String> {
+        let mut builder = ureq::config::Config::builder()
+            .timeout_global(Some(std::time::Duration::from_secs(10)));
+        if let Some(p) = parsed {
+            let proxy = ureq::Proxy::new(&p.ureq_url_public()).map_err(|e| e.to_string())?;
+            builder = builder.proxy(Some(proxy));
+        }
+        let agent: ureq::Agent = builder.build().into();
+        let resp = agent
+            .get("https://web.whatsapp.com/")
+            .call()
+            .map_err(|e| e.to_string())?;
+        Ok(resp.status().as_u16())
+    })
+    .await
+    .map_err(ApiError::internal)?;
+
+    let latency_ms = started.elapsed().as_millis() as i64;
+    match check_res {
+        Ok(status_code) => Ok(response::success(
+            "Proxy reaches WhatsApp",
+            json!({
+                "proxy_url": masked,
+                "reachable": true,
+                "status_code": status_code,
+                "latency_ms": latency_ms,
+            }),
+        )),
+        Err(error) => Ok(response::success(
+            "Proxy check failed",
+            json!({
+                "proxy_url": masked,
+                "reachable": false,
+                "latency_ms": latency_ms,
+                "error": error,
+            }),
+        )),
+    }
 }

@@ -13,7 +13,7 @@ use axum::{
 };
 use serde::de::DeserializeOwned;
 
-use crate::{error::ApiError, media::Upload, usecase::schedule_time::ScheduleOptions};
+use crate::{error::ApiError, media::Upload, usecase::schedule::ScheduleOptions};
 
 pub struct Payload<T> {
     pub value: T,

@@ -22,7 +22,8 @@ use super::sdk::{
     async_trait,
     http::{HttpClient, UreqHttpClient},
     transport::{
-        BoxedStream, Connector, StreamDialer, TokioWebSocketTransportFactory, default_tls_connector,
+        BoxedStream, Connector, StreamDialer, TokioTransportError, TokioWebSocketTransportFactory,
+        default_tls_connector,
     },
 };
 
@@ -103,6 +104,11 @@ impl ProxyUrl {
         } else {
             format!("{host}:{port}")
         }
+    }
+
+    /// ureq's form. `socks5h` so ureq also leaves DNS to the proxy.
+    pub fn ureq_url_public(&self) -> String {
+        self.ureq_url()
     }
 
     /// ureq's form. `socks5h` so ureq also leaves DNS to the proxy.
@@ -209,14 +215,12 @@ pub struct ProxyDialer {
 
 impl ProxyDialer {
     pub fn new(url: Arc<ProxyUrl>) -> Self {
-        let tls = (url.scheme == Scheme::Https).then(default_tls_connector);
+        let tls = (url.scheme == Scheme::Https)
+            .then(|| default_tls_connector().expect("default rustls TLS connector"));
         Self { url, tls }
     }
-}
 
-#[async_trait]
-impl StreamDialer for ProxyDialer {
-    async fn dial(&self, host: &str, port: u16) -> anyhow::Result<BoxedStream> {
+    async fn dial_inner(&self, host: &str, port: u16) -> anyhow::Result<BoxedStream> {
         let p = &self.url;
         let tcp = TcpStream::connect((p.host.as_str(), p.port))
             .await
@@ -250,6 +254,15 @@ impl StreamDialer for ProxyDialer {
                 Ok(Box::new(s))
             }
         }
+    }
+}
+
+#[async_trait]
+impl StreamDialer for ProxyDialer {
+    async fn dial(&self, host: &str, port: u16) -> Result<BoxedStream, TokioTransportError> {
+        self.dial_inner(host, port)
+            .await
+            .map_err(|e| TokioTransportError::Custom(e.into()))
     }
 }
 

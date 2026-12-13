@@ -10,9 +10,8 @@ use crate::{
     storage::{Db, schedule::ScheduleStore},
     ui::{UiAsset, UiConfig},
     usecase::{
-        schedule::{ScheduleService, Worker},
-        schedule_dispatch::DeviceBackend,
-        send_media::SendSettings,
+        schedule::{ScheduleService, Worker, dispatch::DeviceBackend},
+        send::SendSettings,
     },
     webhook::{Dispatcher, WebhookConfig},
 };
@@ -36,6 +35,10 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         ignore_jids: non_empty(&cfg.webhook_ignore_jids),
         insecure_skip_verify: cfg.webhook_insecure_skip_verify,
         merge_global: cfg.webhook_device_merge_global,
+        max_attempts: cfg.webhook_max_attempts,
+        retry_delay: cfg.webhook_retry_delay,
+        timeout: cfg.webhook_timeout,
+        headers: crate::webhook::parse_header_pairs(&cfg.webhook_headers),
     })?;
     let db = Db::open(&cfg.db_uri)?;
     let presence_opts = PresenceOptions {
@@ -95,6 +98,9 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
 
     let state = AppState {
         scheduler,
+        call_logs: devices.call_logs().clone(),
+        idempotency: crate::http::idempotency::IdempotencyCache::new(),
+        voip: devices.voip().clone(),
         ui,
         credentials: Arc::new(credentials),
         devices: devices.clone(),
@@ -104,6 +110,8 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
             base_path: cfg.normalized_base_path(),
             cors_allowed_origins: cfg.cors_allowed_origins.clone(),
             trusted_proxies: cfg.trusted_proxies()?,
+            statics_require_auth: cfg.statics_require_auth,
+            voip_enabled: cfg.voip_enabled,
         }),
     };
     let app = http::router(state);

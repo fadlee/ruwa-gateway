@@ -20,7 +20,8 @@ use crate::{
         response,
     },
     usecase::message::{
-        self, ForwardRequest, GenericResponse, PhoneRequest, ReactionRequest, UpdateRequest,
+        self, ForwardRequest, GenericResponse, PhoneRequest, PinMessageRequest, ReactionRequest,
+        UpdateRequest,
     },
     wa::jid,
 };
@@ -35,6 +36,8 @@ pub fn router() -> Router<AppState> {
         .route("/message/{message_id}/played", post(played))
         .route("/message/{message_id}/star", post(star))
         .route("/message/{message_id}/unstar", post(unstar))
+        .route("/message/{message_id}/pin", post(pin))
+        .route("/message/{message_id}/unpin", post(unpin))
         .route("/message/{message_id}/forward", post(forward))
         .route("/message/{message_id}/download", get(download))
 }
@@ -88,6 +91,36 @@ async fn update(
     Ok(ok(
         message::update(&device, &id, req, validation(&state)).await?
     ))
+}
+
+async fn pin(
+    State(state): State<AppState>,
+    Extension(Device(device)): Extension<Device>,
+    Path(id): Path<String>,
+    Body(req): Body<PinMessageRequest>,
+) -> ApiResult<Response> {
+    Ok(ok(message::pin_message(
+        &device,
+        &id,
+        req,
+        validation(&state),
+    )
+    .await?))
+}
+
+async fn unpin(
+    State(state): State<AppState>,
+    Extension(Device(device)): Extension<Device>,
+    Path(id): Path<String>,
+    Body(req): Body<PhoneRequest>,
+) -> ApiResult<Response> {
+    Ok(ok(message::unpin_message(
+        &device,
+        &id,
+        req,
+        validation(&state),
+    )
+    .await?))
 }
 
 async fn read(

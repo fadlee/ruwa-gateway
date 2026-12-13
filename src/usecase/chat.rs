@@ -528,6 +528,48 @@ pub async fn pin(
 }
 
 /// GOWA `ArchiveChat`: app-state archive mutation, then the stored flag.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MarkReadRequest {
+    pub read: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MarkReadResponse {
+    pub status: String,
+    pub message: String,
+    pub chat_jid: String,
+    pub read: bool,
+}
+
+/// `POST /chat/{chat_jid}/read` (GOWA v10: app-state chat read/unread flag).
+pub async fn mark_read(
+    device: &DeviceInstance,
+    chat_jid: &str,
+    req: MarkReadRequest,
+    account_validation: bool,
+) -> ApiResult<MarkReadResponse> {
+    require_jid(chat_jid)?;
+    let client = must_login(device)?;
+    let target = resolve_recipient(&client, chat_jid, account_validation).await?;
+    client
+        .chat_actions()
+        .mark_chat_as_read(&target, req.read, None)
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(MarkReadResponse {
+        status: "success".into(),
+        message: if req.read {
+            "Chat marked as read"
+        } else {
+            "Chat marked as unread"
+        }
+        .into(),
+        chat_jid: target.to_string(),
+        read: req.read,
+    })
+}
+
 pub async fn archive(
     device: &DeviceInstance,
     chat_jid: &str,

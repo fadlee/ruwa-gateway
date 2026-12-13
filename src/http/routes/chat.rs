@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     error::{ApiError, ApiResult},
-    http::{AppState, device_scope::Device, response},
+    http::{AppState, device_scope::Device, pagination, response},
     usecase::chat::{self, ChatMessagesRequest, ListChatsRequest},
 };
 
@@ -29,6 +29,7 @@ pub fn router() -> Router<AppState> {
         .route("/chat/{chat_jid}/pin", post(pin))
         .route("/chat/{chat_jid}/disappearing", post(disappearing))
         .route("/chat/{chat_jid}/archive", post(archive))
+        .route("/chat/{chat_jid}/read", post(mark_read))
         .route("/chat/{chat_jid}/history", post(history))
 }
 
@@ -65,32 +66,6 @@ fn bind<T: DeserializeOwned>(headers: &HeaderMap, body: &Bytes) -> ApiResult<T> 
     }
 }
 
-/// Fiber `Query[int]`: the default when absent or not a number.
-fn q_int(q: &HashMap<String, String>, key: &str, default: i64) -> i64 {
-    q.get(key).and_then(|v| v.parse().ok()).unwrap_or(default)
-}
-
-/// Go `strconv.ParseBool`.
-fn parse_bool(v: &str) -> Option<bool> {
-    match v {
-        "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
-        "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
-        _ => None,
-    }
-}
-
-/// Fiber `Query[bool]` with a default.
-fn q_bool(q: &HashMap<String, String>, key: &str) -> bool {
-    q.get(key).and_then(|v| parse_bool(v)).unwrap_or(false)
-}
-
-/// A present, non-empty value parsed as bool (unparseable → false), else `None`.
-fn q_opt_bool(q: &HashMap<String, String>, key: &str) -> Option<bool> {
-    q.get(key)
-        .filter(|v| !v.is_empty())
-        .map(|v| parse_bool(v).unwrap_or(false))
-}
-
 fn q_str(q: &HashMap<String, String>, key: &str) -> String {
     q.get(key).cloned().unwrap_or_default()
 }
@@ -99,12 +74,13 @@ async fn list_chats(
     Extension(Device(device)): Extension<Device>,
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<Response> {
+    let (limit, offset) = pagination::parse_db_page(&q)?;
     let req = ListChatsRequest {
-        limit: q_int(&q, "limit", 25),
-        offset: q_int(&q, "offset", 0),
+        limit,
+        offset,
         search: q_str(&q, "search"),
-        has_media: q_bool(&q, "has_media"),
-        archived: q_opt_bool(&q, "archived"),
+        has_media: pagination::parse_opt_bool(&q, "has_media")?.unwrap_or(false),
+        archived: pagination::parse_opt_bool(&q, "archived")?,
     };
     let res = chat::list_chats(&device, req).await?;
     Ok(response::success("Success get chat list", res))
@@ -115,14 +91,15 @@ async fn messages(
     path: Result<Path<String>, PathRejection>,
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<Response> {
+    let (limit, offset) = pagination::parse_db_page(&q)?;
     let req = ChatMessagesRequest {
         chat_jid: chat_jid(path)?,
-        limit: q_int(&q, "limit", 50),
-        offset: q_int(&q, "offset", 0),
+        limit,
+        offset,
         start_time: q.get("start_time").filter(|v| !v.is_empty()).cloned(),
         end_time: q.get("end_time").filter(|v| !v.is_empty()).cloned(),
-        media_only: q_bool(&q, "media_only"),
-        is_from_me: q_opt_bool(&q, "is_from_me"),
+        media_only: pagination::parse_opt_bool(&q, "media_only")?.unwrap_or(false),
+        is_from_me: pagination::parse_opt_bool(&q, "is_from_me")?,
         search: q_str(&q, "search"),
     };
     let res = chat::chat_messages(&device, req).await?;
@@ -165,6 +142,19 @@ async fn archive(
     let jid = chat_jid(path)?;
     let req = bind(&headers, &body)?;
     let res = chat::archive(&device, &jid, req, state.settings.account_validation).await?;
+    Ok(response::success(res.message.clone(), res))
+}
+
+async fn mark_read(
+    State(state): State<AppState>,
+    Extension(Device(device)): Extension<Device>,
+    path: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let jid = chat_jid(path)?;
+    let req = bind(&headers, &body)?;
+    let res = chat::mark_read(&device, &jid, req, state.settings.account_validation).await?;
     Ok(response::success(res.message.clone(), res))
 }
 

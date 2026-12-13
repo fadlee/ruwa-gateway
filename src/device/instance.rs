@@ -50,6 +50,7 @@ pub struct DeviceInstance {
     registry: Registry,
     chats: ChatStore,
     webhook: StdRwLock<DeviceWebhook>,
+    proxy_url: StdRwLock<String>,
     handle: Mutex<Option<BotHandle>>,
     client: StdRwLock<Option<Arc<Client>>>,
     jid: StdRwLock<Option<String>>,
@@ -93,6 +94,7 @@ impl DeviceInstance {
             registry,
             chats,
             webhook: StdRwLock::new(record.webhook()),
+            proxy_url: StdRwLock::new(record.proxy_url.clone()),
             handle: Mutex::new(None),
             client: StdRwLock::new(None),
             jid: StdRwLock::new(jid),
@@ -132,6 +134,18 @@ impl DeviceInstance {
             .set_webhook(&self.id, hook.clone(), super::now())
             .await?;
         *self.webhook.write().expect("webhook lock") = hook;
+        Ok(())
+    }
+
+    pub fn proxy_url(&self) -> String {
+        self.proxy_url.read().expect("proxy lock").clone()
+    }
+
+    pub async fn set_proxy(&self, proxy_url: &str) -> anyhow::Result<()> {
+        self.registry
+            .set_proxy(&self.id, proxy_url, super::now())
+            .await?;
+        *self.proxy_url.write().expect("proxy lock") = proxy_url.to_owned();
         Ok(())
     }
 
@@ -219,7 +233,15 @@ impl DeviceInstance {
         if let Some(options) = pair {
             builder = builder.with_pair_code(options);
         }
-        if let Some(proxy) = &manager.options().proxy {
+        let device_proxy = self.proxy_url();
+        let effective_proxy = if !device_proxy.is_empty() {
+            let parsed = crate::wa::proxy::ProxyUrl::parse(&device_proxy)
+                .map_err(|e| anyhow::anyhow!("device {} proxy: {e}", self.id))?;
+            Some(Arc::new(crate::wa::proxy::Proxy::new(parsed)?))
+        } else {
+            manager.options().proxy.clone()
+        };
+        if let Some(proxy) = &effective_proxy {
             builder = builder
                 .with_transport_factory(proxy.transport())
                 .with_http_client_arc(proxy.http_client());

@@ -1,5 +1,7 @@
 //! `/user/*` endpoints (GOWA `ui/rest/user.go`). Fase 2: check and info.
 
+use std::collections::HashMap;
+
 use axum::{
     Extension, Router,
     extract::{Query, State},
@@ -14,7 +16,7 @@ use crate::{
         AppState,
         device_scope::Device,
         extract::{Body, Payload},
-        response,
+        pagination, response,
     },
     usecase::{group, user},
 };
@@ -29,6 +31,9 @@ pub fn router() -> Router<AppState> {
         .route("/user/my/privacy", get(my_privacy))
         .route("/user/my/contacts", get(my_contacts))
         .route("/user/my/contacts/detailed", get(my_contacts_detailed))
+        .route("/user/my/blocklist", get(my_blocklist))
+        .route("/user/block", post(block))
+        .route("/user/unblock", post(unblock))
         .route("/user/pushname", post(push_name))
         .route("/user/presence/subscribe", post(subscribe))
         .route("/user/avatar", get(avatar).post(change_avatar))
@@ -57,9 +62,16 @@ async fn info(
     Ok(response::success("Success get user info", res))
 }
 
-async fn my_groups(Extension(Device(device)): Extension<Device>) -> ApiResult<Response> {
+async fn my_groups(
+    Extension(Device(device)): Extension<Device>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let (limit, offset) = pagination::parse_collection_page(&q)?;
     let res = group::my_groups(&device).await?;
-    Ok(response::success("Success get list groups", res))
+    Ok(response::success(
+        "Success get list groups",
+        pagination::paginate(res, limit, offset),
+    ))
 }
 
 async fn my_privacy(Extension(Device(device)): Extension<Device>) -> ApiResult<Response> {
@@ -67,14 +79,58 @@ async fn my_privacy(Extension(Device(device)): Extension<Device>) -> ApiResult<R
     Ok(response::success("Success get privacy", res))
 }
 
-async fn my_contacts(Extension(Device(device)): Extension<Device>) -> ApiResult<Response> {
+async fn my_contacts(
+    Extension(Device(device)): Extension<Device>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let (limit, offset) = pagination::parse_collection_page(&q)?;
     let res = user::my_contacts(&device).await?;
-    Ok(response::success("Success get list contacts", res))
+    Ok(response::success(
+        "Success get list contacts",
+        pagination::paginate_value(res, limit, offset),
+    ))
 }
 
-async fn my_contacts_detailed(Extension(Device(device)): Extension<Device>) -> ApiResult<Response> {
+async fn my_contacts_detailed(
+    Extension(Device(device)): Extension<Device>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let (limit, offset) = pagination::parse_collection_page(&q)?;
     let res = user::my_contacts_detailed(&device).await?;
-    Ok(response::success("Success get detailed contacts", res))
+    Ok(response::success(
+        "Success get detailed contacts",
+        pagination::paginate_value(res, limit, offset),
+    ))
+}
+
+async fn my_blocklist(
+    Extension(Device(device)): Extension<Device>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let (limit, offset) = pagination::parse_collection_page(&q)?;
+    let res = user::my_blocklist(&device).await?;
+    Ok(response::success(
+        "Success get blocklist",
+        pagination::paginate(res, limit, offset),
+    ))
+}
+
+async fn block(
+    State(state): State<AppState>,
+    Extension(Device(device)): Extension<Device>,
+    Body(req): Body<user::BlockRequest>,
+) -> ApiResult<Response> {
+    let res = user::block(&device, req, state.settings.account_validation).await?;
+    Ok(response::success("Success block user", res))
+}
+
+async fn unblock(
+    State(state): State<AppState>,
+    Extension(Device(device)): Extension<Device>,
+    Body(req): Body<user::BlockRequest>,
+) -> ApiResult<Response> {
+    let res = user::unblock(&device, req, state.settings.account_validation).await?;
+    Ok(response::success("Success unblock user", res))
 }
 
 async fn push_name(
@@ -121,9 +177,16 @@ async fn change_avatar(
     ))
 }
 
-async fn my_newsletters(Extension(Device(device)): Extension<Device>) -> ApiResult<Response> {
+async fn my_newsletters(
+    Extension(Device(device)): Extension<Device>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let (limit, offset) = pagination::parse_collection_page(&q)?;
     let res = user::my_newsletters(&device).await?;
-    Ok(response::success("Success get list newsletter", res))
+    Ok(response::success(
+        "Success get list newsletter",
+        pagination::paginate_value(res, limit, offset),
+    ))
 }
 
 async fn business_profile(

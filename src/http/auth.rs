@@ -32,7 +32,8 @@ pub async fn basic_auth(State(state): State<AppState>, req: Request, next: Next)
         .and_then(|v| v.strip_prefix("Basic "))
         .map(str::to_owned);
     let from_query = || {
-        if !req.uri().path().ends_with("/ws") {
+        let path = req.uri().path();
+        if !path.ends_with("/ws") && !path.ends_with("/call/audio") {
             return None;
         }
         req.uri().query().and_then(|q| {

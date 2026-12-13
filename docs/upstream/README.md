@@ -9,5 +9,5 @@ Jangan diedit manual; perbarui dengan menyalin ulang dari upstream lalu catat co
 | `webhook-payload.md` | `docs/webhook-payload.md` |
 | `gowa.env.example` | `src/.env.example` |
 
-- GOWA: `aldinokemal/go-whatsapp-web-multidevice` @ `3744c92a24fa0806c68df9bf6a34db4340016e10` (diambil 2026-11-23)
-- whatsapp-rust yang di-pin: `oxidezap/whatsapp-rust` @ `94877bedb6cd473864f9f6b332a5c13d5fbef789`
+- GOWA: `aldinokemal/go-whatsapp-web-multidevice` @ `v10.2.0` (`dda4ef2c69873e674444544c77573e9e5b25eaf4`, diambil 2026-12-14)
+- whatsapp-rust yang di-pin: `oxidezap/whatsapp-rust` @ `a2648edf084c621bc020c82c310bdad65dd1fb65`

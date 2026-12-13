@@ -1,24 +1,24 @@
-//! The production [`Backend`](super::schedule::Backend): sends a stored
+//! The production [`Backend`](super::Backend): sends a stored
 //! occurrence through the same `send_*` functions the REST endpoints use.
 
 use std::{sync::Arc, time::Duration};
 
 use serde::de::DeserializeOwned;
 
-use super::{
-    message::{self, ForwardRequest},
-    schedule::{Backend, Failure, load_asset},
-    send::{self, MessageRequest, PINNED, Pinned},
-    send_media::{
-        self as sm, AudioRequest, ContactRequest, FileRequest, ImageRequest, LinkRequest,
-        LocationRequest, PollRequest, SendSettings, StickerRequest, VideoRequest,
-    },
-};
+use super::{Backend, Failure, load_asset};
 use crate::{
     device::{DeviceInstance, DeviceManager},
     error::{ApiError, ApiResult},
     media::Upload,
     storage::schedule::ScheduledSend,
+    usecase::{
+        message::{self, ForwardRequest},
+        send::{
+            self, AudioRequest, ContactRequest, FileRequest, ImageRequest, LinkRequest,
+            LocationRequest, MessageRequest, PINNED, Pinned, PollRequest, SendSettings,
+            StickerRequest, VideoRequest,
+        },
+    },
 };
 
 /// Same budget GOWA gives one occurrence.
@@ -55,7 +55,7 @@ async fn run(
             .await
         }
         "image" => {
-            sm::send_image(
+            send::send_image(
                 d,
                 payload::<ImageRequest>(&job)?,
                 asset(&job, "image")?,
@@ -64,7 +64,7 @@ async fn run(
             .await
         }
         "file" => {
-            sm::send_file(
+            send::send_file(
                 d,
                 payload::<FileRequest>(&job)?,
                 asset(&job, "file")?,
@@ -73,7 +73,7 @@ async fn run(
             .await
         }
         "video" => {
-            sm::send_video(
+            send::send_video(
                 d,
                 payload::<VideoRequest>(&job)?,
                 asset(&job, "video")?,
@@ -82,7 +82,7 @@ async fn run(
             .await
         }
         "audio" => {
-            sm::send_audio(
+            send::send_audio(
                 d,
                 payload::<AudioRequest>(&job)?,
                 asset(&job, "audio")?,
@@ -91,7 +91,7 @@ async fn run(
             .await
         }
         "sticker" => {
-            sm::send_sticker(
+            send::send_sticker(
                 d,
                 payload::<StickerRequest>(&job)?,
                 asset(&job, "sticker")?,
@@ -99,10 +99,10 @@ async fn run(
             )
             .await
         }
-        "contact" => sm::send_contact(d, payload::<ContactRequest>(&job)?, settings).await,
-        "link" => sm::send_link(d, payload::<LinkRequest>(&job)?, settings).await,
-        "location" => sm::send_location(d, payload::<LocationRequest>(&job)?, settings).await,
-        "poll" => sm::send_poll(d, payload::<PollRequest>(&job)?, settings).await,
+        "contact" => send::send_contact(d, payload::<ContactRequest>(&job)?, settings).await,
+        "link" => send::send_link(d, payload::<LinkRequest>(&job)?, settings).await,
+        "location" => send::send_location(d, payload::<LocationRequest>(&job)?, settings).await,
+        "poll" => send::send_poll(d, payload::<PollRequest>(&job)?, settings).await,
         "forward" => {
             let req = payload::<ForwardRequest>(&job)?;
             // The source may have been deleted since: permanent, not transient.

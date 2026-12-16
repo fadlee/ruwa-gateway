@@ -2318,3 +2318,93 @@ async fn stage3_validate_first() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"lid": "5@lid", "pn": null}));
 }
+
+/// An RSVP end to end: the event kept through the session store (as
+/// `remember` does), an encrypted response keyed by the creator's LID and
+/// the responder's PN, opened via the PN/LID form pairs, then the webhook.
+#[tokio::test]
+async fn rsvp_opens_with_kept_event_and_alias_forms() {
+    use crate::wa::sdk::wacore::event::encrypt_event_response_with_secret;
+    let h = open().await;
+    call(
+        &h.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"name": "default", "start": false})),
+    )
+    .await;
+    let secret = vec![9u8; 32];
+    let mut event = proto::message::EventMessage::default();
+    event.name = Some("Launch".into());
+    let mut created = proto::Message::default();
+    created.event_message = MessageField::some(event);
+    let mut info = proto::MessageContextInfo::default();
+    info.message_secret = Some(secret.clone());
+    created.message_context_info = MessageField::some(info);
+    assert_eq!(super::rsvp::creation(&created), Some(secret.clone()));
+    h.waha
+        .store
+        .save_poll(crate::storage::waha_session::WahaPoll {
+            device_id: "default".into(),
+            message_id: "EVT1".into(),
+            chat_jid: "111@s.whatsapp.net".into(),
+            creator_jid: "999@s.whatsapp.net".into(),
+            from_me: true,
+            secret: secret.clone(),
+            options: "[]".into(),
+            created_at: 1,
+        })
+        .await
+        .unwrap();
+    let stored = h.waha.store.poll("default", "EVT1").await.unwrap().unwrap();
+
+    let mut response = proto::message::EventResponseMessage::default();
+    response.response = Some(proto::message::event_response_message::EventResponseType::GOING);
+    response.timestamp_ms = Some(1_700_000_000_000);
+    let (payload, iv) = encrypt_event_response_with_secret(
+        &response,
+        &secret,
+        "EVT1",
+        "555@lid",
+        "111@s.whatsapp.net",
+    )
+    .unwrap();
+    let mut m = event_response_message("999@s.whatsapp.net", None);
+    {
+        let enc = m.enc_event_response_message.as_option_mut().unwrap();
+        enc.enc_payload = Some(payload);
+        enc.enc_iv = Some(iv.to_vec());
+        // The responder's view of our event: their chat with us, not theirs.
+        enc.event_creation_message_key
+            .as_option_mut()
+            .unwrap()
+            .from_me = Some(false);
+    }
+    let enc = m.enc_event_response_message.as_option().unwrap().clone();
+    let pn_only = super::rsvp::open_stored(
+        &stored,
+        &enc,
+        &["999@s.whatsapp.net".into()],
+        &["111@s.whatsapp.net".into()],
+    );
+    assert!(pn_only.is_none(), "the creator signed with its LID");
+    let opened = super::rsvp::open_stored(
+        &stored,
+        &enc,
+        &["999@s.whatsapp.net".into(), "555@lid".into()],
+        &["111@s.whatsapp.net".into()],
+    )
+    .unwrap();
+
+    let me = own("999@s.whatsapp.net");
+    let msg = incoming("111@s.whatsapp.net", "111@s.whatsapp.net", false, m);
+    let key = events::OurKey::new(
+        enc.event_creation_message_key.as_option().unwrap(),
+        &me,
+        "111@s.whatsapp.net",
+    );
+    let payload = super::rsvp::response_payload(&msg, Source::App, &key, &me, Some(&opened));
+    assert_eq!(payload["eventResponse"]["response"], "GOING");
+    assert_eq!(payload["eventCreationKey"]["id"], "true_111@c.us_EVT1");
+    assert_schema("WAHAWebhookEventResponse", &env("event.response", payload));
+}

@@ -165,15 +165,25 @@ async fn open(
     event_key: &OurKey,
 ) -> Option<proto::message::EventResponseMessage> {
     let stored = waha.store.poll(&session.name, &event_key.id).await.ok()??;
-    let payload = enc.enc_payload.as_deref()?;
-    let iv = enc.enc_iv.as_deref()?;
     let creator: Jid = stored.creator_jid.parse().ok()?;
     // The creator and responder JIDs key the decryption; either side may
     // have used the PN or the LID form, so try each pair.
     let creators = forms(session, &creator).await;
     let responders = forms(session, &m.sender).await;
-    for c in &creators {
-        for r in &responders {
+    open_stored(&stored, enc, &creators, &responders)
+}
+
+/// Decrypt an RSVP with a kept event, trying every creator × responder form.
+pub fn open_stored(
+    stored: &WahaPoll,
+    enc: &proto::message::EncEventResponseMessage,
+    creators: &[String],
+    responders: &[String],
+) -> Option<proto::message::EventResponseMessage> {
+    let payload = enc.enc_payload.as_deref()?;
+    let iv = enc.enc_iv.as_deref()?;
+    for c in creators {
+        for r in responders {
             if let Ok(response) = decrypt_event_response_with_secret(
                 payload,
                 iv,

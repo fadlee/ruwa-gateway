@@ -129,6 +129,13 @@ fn assert_schema(name: &str, value: &Value) {
 
 // ---------------------------------------------------------------- webhooks
 
+fn own(pn: &str) -> events::Me {
+    events::Me {
+        pn: Some(pn.into()),
+        lid: None,
+    }
+}
+
 fn incoming(chat: &str, sender: &str, from_me: bool, message: proto::Message) -> IncomingMessage {
     IncomingMessage {
         id: "3EB0AAAA".into(),
@@ -267,7 +274,7 @@ fn golden_reaction_revoked_edited() {
     r.key = MessageField::some(key.clone());
     m.reaction_message = MessageField::some(r);
     let reaction = incoming("111@s.whatsapp.net", "111@s.whatsapp.net", false, m);
-    let out = events::derived_events(&reaction, Source::App, Some("999@s.whatsapp.net"));
+    let out = events::derived_events(&reaction, Source::App, &own("999@s.whatsapp.net"));
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].0, "message.reaction");
     assert_eq!(out[0].1["reaction"]["text"], "👍");
@@ -286,10 +293,30 @@ fn golden_reaction_revoked_edited() {
     r.key = MessageField::some(theirs);
     m.reaction_message = MessageField::some(r);
     let reaction = incoming("179036449935529@lid", "179036449935529@lid", false, m);
-    let out = events::derived_events(&reaction, Source::App, Some("6281@s.whatsapp.net"));
+    let out = events::derived_events(&reaction, Source::App, &own("6281@s.whatsapp.net"));
     assert_eq!(
         out[0].1["reaction"]["messageId"],
         "true_179036449935529@lid_3EB06F"
+    );
+
+    // Same in a group: the key names us (by LID) as the participant.
+    let mut m = proto::Message::default();
+    let mut r = proto::message::ReactionMessage::default();
+    r.text = Some("👍".into());
+    let mut theirs = proto::MessageKey::default();
+    theirs.remote_jid = Some("1203@g.us".into());
+    theirs.from_me = Some(false);
+    theirs.participant = Some("198092649443583@lid".into());
+    theirs.id = Some("3EB0CB".into());
+    r.key = MessageField::some(theirs);
+    m.reaction_message = MessageField::some(r);
+    let reaction = incoming("1203@g.us", "179036449935529@lid", false, m);
+    let mut own = own("6281@s.whatsapp.net");
+    own.lid = Some("198092649443583@lid".into());
+    let out = events::derived_events(&reaction, Source::App, &own);
+    assert_eq!(
+        out[0].1["reaction"]["messageId"],
+        "true_1203@g.us_3EB0CB_6281@c.us"
     );
     assert_schema("WAMessageReaction", &out[0].1);
     assert_schema(
@@ -303,7 +330,7 @@ fn golden_reaction_revoked_edited() {
     pm.key = MessageField::some(key.clone());
     m.protocol_message = MessageField::some(pm);
     let revoke = incoming("111@s.whatsapp.net", "111@s.whatsapp.net", false, m);
-    let out = events::derived_events(&revoke, Source::App, None);
+    let out = events::derived_events(&revoke, Source::App, &Default::default());
     assert_eq!(out[0].0, "message.revoked");
     assert_eq!(out[0].1["revokedMessageId"], "TARGET");
     assert!(out[0].1["before"].is_null());
@@ -320,7 +347,7 @@ fn golden_reaction_revoked_edited() {
     pm.edited_message = MessageField::some(text("fixed"));
     m.protocol_message = MessageField::some(pm);
     let edit = incoming("111@s.whatsapp.net", "111@s.whatsapp.net", false, m);
-    let out = events::derived_events(&edit, Source::App, None);
+    let out = events::derived_events(&edit, Source::App, &Default::default());
     assert_eq!(out[0].0, "message.edited");
     assert_eq!(out[0].1["body"], "fixed");
     assert_eq!(out[0].1["editedMessageId"], "TARGET");

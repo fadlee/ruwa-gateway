@@ -193,7 +193,15 @@ fn on_message(
         return;
     }
     let source = source_of(&m, sent_by_api);
-    for (event, payload) in derived_events(&m, source, session.device.jid().as_deref()) {
+    let me = Me {
+        pn: session.device.jid(),
+        lid: session
+            .device
+            .client()
+            .and_then(|c| c.lid())
+            .map(|l| l.to_non_ad().to_string()),
+    };
+    for (event, payload) in derived_events(&m, source, &me) {
         waha.emit(session, event, payload);
     }
     if !message::is_regular(&m.message) {
@@ -244,11 +252,24 @@ fn on_message(
 }
 
 /// `message.reaction`, `message.revoked`, `message.edited` for one message.
-pub fn derived_events(
-    m: &IncomingMessage,
-    source: Source,
-    me: Option<&str>,
-) -> Vec<(&'static str, Value)> {
+/// Our own account, to recognise keys that point at us.
+#[derive(Default)]
+pub struct Me {
+    pub pn: Option<String>,
+    pub lid: Option<String>,
+}
+
+impl Me {
+    fn is(&self, jid: &str) -> bool {
+        let jid = ids::to_cus(jid);
+        [&self.pn, &self.lid]
+            .into_iter()
+            .flatten()
+            .any(|own| ids::to_cus(own) == jid)
+    }
+}
+
+pub fn derived_events(m: &IncomingMessage, source: Source, me: &Me) -> Vec<(&'static str, Value)> {
     let base = msgx::unwrap(&m.message);
     let chat = m.chat.to_string();
     let sender = m.sender.to_string();
@@ -309,10 +330,12 @@ pub fn derived_events(
     out
 }
 
-/// GOWS `buildMessageIdFromKey`. In a direct chat the key is written from
-/// the reactor's side: when it points at another chat (our own JID/LID),
-/// the message is in `chat` and the `fromMe` flag is flipped.
-fn id_from_key(key: &proto::MessageKey, me: Option<&str>, chat_of_event: &str) -> String {
+/// GOWS `buildMessageIdFromKey`, from our side of the chat. The key is
+/// written from the reactor's side: in a direct chat it may point at our own
+/// JID/LID (the message is in `chat`, `fromMe` flipped); in a group its
+/// `participant` may be us (then the message is ours). The id then matches
+/// the one we returned when sending.
+fn id_from_key(key: &proto::MessageKey, me: &Me, chat_of_event: &str) -> String {
     let mut chat = key.remote_jid.clone().unwrap_or_default();
     let mut from_me = key.from_me.unwrap_or(false);
     if !ids::has_participant(chat_of_event)
@@ -322,8 +345,11 @@ fn id_from_key(key: &proto::MessageKey, me: Option<&str>, chat_of_event: &str) -
         chat = chat_of_event.to_owned();
         from_me = !from_me;
     }
+    if !from_me && key.participant.as_deref().is_some_and(|p| me.is(p)) {
+        from_me = true;
+    }
     let sender = if from_me {
-        me.unwrap_or_default().to_owned()
+        me.pn.clone().unwrap_or_default()
     } else {
         key.participant
             .clone()

@@ -16,7 +16,7 @@
 
 ## Langkah berikutnya
 
-1. Sisa uji mode WAHA: grup (kirim + `message.ack.group`).
+1. Uji akun nyata mode WAHA tahap 1 selesai; lanjut tahap 2 (chats/messages, contacts, groups, presence, event `group.v2.*`, `presence.update`, `poll.vote`, `call.*`).
 2. Mode WAHA tahap 2 (PLAN): chats/messages, contacts, groups, presence, profile + event `group.v2.*`, `presence.update`, `poll.vote`, `call.*`.
 3. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
 4. Env GOWA tersisa: `WHATSAPP_FULL_HISTORY_*` (cek dulu dukungan SDK), `APP_TRUSTED_ORIGINS`.
@@ -97,7 +97,7 @@
 
 ## Catatan / jebakan
 
-- **Mode WAHA** (`src/waha/`): status sesi dari observer (`Started`→STARTING, QR→SCAN_QR_CODE, `Connected`→WORKING, `Disconnected`→STARTING, `LoggedOut`/`TemporaryBan`/`StreamReplaced`/`ClientOutdated`/`ConnectFailure`/QR habis→FAILED dengan `data.reason`; `Stopped`→STOPPED kecuali sedang FAILED). Endpoint kirim menunggu WORKING sampai 10 s lalu 422 seperti WAHA. `GET /api/sessions` tanpa `all` hanya sesi yang berjalan. Belum didukung: `linkPreview` (teks dikirim tanpa preview), `asNote` video, `id` kustom di `sendText`, passkey, `config.client.deviceName` per sesi (pakai `WAHA_CLIENT_DEVICE_NAME` global), `config.noweb|gows|webjs`. Dedup seperti WAHA (`DistinctAck` kunci `id-ack-participant`, `DistinctMessages` kunci `fromMe_id`, reset 60 s) per sesi. **LID**: chat pribadi yang dialamatkan WhatsApp lewat LID datang sebagai `from: "…@lid"` (sama dengan GOWS yang memakai `Info.Chat` apa adanya; nomor HP ada di `_data.Info.SenderAlt`), sehingga id di `message.ack` (`true_…@lid_ID`) bisa beda chat dengan id respons `sendText` (`true_…@c.us_ID`) — cocokkan lewat bagian ID. Receipt datang per perangkat (termasuk `:99@hosted.lid`), di-normalisasi ke `@lid` lalu di-dedup. `reaction.messageId` di chat pribadi dibalik ke sisi kita bila key menunjuk JID/LID kita. `sendText` memakai usecase GOWA, jadi timer pesan sementara chat ikut terpasang. Validator skema mini di `src/waha/contract_tests.rs`: spec WAHA menandai beberapa enum string sebagai `type: object`, jadi `enum` diperlakukan lebih dulu.
+- **Mode WAHA** (`src/waha/`): status sesi dari observer (`Started`→STARTING, QR→SCAN_QR_CODE, `Connected`→WORKING, `Disconnected`→STARTING, `LoggedOut`/`TemporaryBan`/`StreamReplaced`/`ClientOutdated`/`ConnectFailure`/QR habis→FAILED dengan `data.reason`; `Stopped`→STOPPED kecuali sedang FAILED). Endpoint kirim menunggu WORKING sampai 10 s lalu 422 seperti WAHA. `GET /api/sessions` tanpa `all` hanya sesi yang berjalan. Belum didukung: `linkPreview` (teks dikirim tanpa preview), `asNote` video, `id` kustom di `sendText`, passkey, `config.client.deviceName` per sesi (pakai `WAHA_CLIENT_DEVICE_NAME` global), `config.noweb|gows|webjs`. Dedup seperti WAHA (`DistinctAck` kunci `id-ack-participant`, `DistinctMessages` kunci `fromMe_id`, reset 60 s) per sesi. **LID**: chat pribadi yang dialamatkan WhatsApp lewat LID datang sebagai `from: "…@lid"` (sama dengan GOWS yang memakai `Info.Chat` apa adanya; nomor HP ada di `_data.Info.SenderAlt`), sehingga id di `message.ack` (`true_…@lid_ID`) bisa beda chat dengan id respons `sendText` (`true_…@c.us_ID`) — cocokkan lewat bagian ID. Receipt datang per perangkat (termasuk `:99@hosted.lid`), di-normalisasi ke `@lid` lalu di-dedup. `reaction.messageId` ditulis dari sisi kita (beda dari GOWS yang memakai key apa adanya): di chat pribadi key yang menunjuk JID/LID kita dibalik, di grup key dengan `participant` = JID/LID kita jadi `fromMe: true` + nomor kita, sehingga id sama dengan respons kirim. `sendText` memakai usecase GOWA, jadi timer pesan sementara chat ikut terpasang. Validator skema mini di `src/waha/contract_tests.rs`: spec WAHA menandai beberapa enum string sebagai `type: object`, jadi `enum` diperlakukan lebih dulu.
 
 - `WHATSAPP_PROXY` (`src/wa/proxy.rs`): skema `socks5`/`socks5h`/`http`/`https`, port default 1080/80/443, `user:pass@` di-percent-decode
   (SOCKS5 maks 255 byte). Log & `Debug` hanya menampilkan `skema://***@host:port`. Yang lewat proxy: WebSocket WhatsApp +
@@ -186,6 +186,11 @@
   - zapfast (pola multi-akun): `~/.opensrc/repos/github.com/crmne/zapfast/main`
 
 ## Log
+
+### 2026-12-16 — Uji grup mode WAHA (akun nyata)
+- Pesan masuk grup (`participant` LID), `sendText` + reply ke grup, `message.any` `source: "api"`, `message.ack.group` (`READ`/`DEVICE`, id cocok dengan id kirim): berhasil.
+- Fix: reaction ke pesan kita di grup keluar `false_…_<LID kita>` → kini `true_…_<nomor kita>@c.us` (`events::Me` membawa PN + LID sendiri).
+- Rilis `v0.1.1` terbit; job `darwin_amd64` sempat dibatalkan GitHub (antre runner macOS 15 menit) dan berhasil setelah rerun.
 
 ### 2026-12-16 — Uji `sendSeen` dan `request-code` (akun nyata)
 - `sendSeen` dengan `messageIds` hanya menandai pesan itu; tanpa id menandai semua pesan masuk 7 hari terakhir.

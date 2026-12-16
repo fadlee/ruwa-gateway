@@ -208,6 +208,9 @@
 
 ## Log
 
+### 2026-12-17 — Rilis `v0.1.2`
+- Membawa mode WAHA tahap 2–4 (12 commit sejak `v0.1.1`). Commit `chore(release): v0.1.2`, tag `v0.1.2`; CI `main` hijau sebelum tag. Workflow Release sukses tanpa rerun: 8 binary (darwin amd64/arm64, linux 386/amd64/arm64/armv7, windows 386/amd64) + `checksums.txt` + image Docker.
+
 ### 2026-12-17 — Mode WAHA tahap 4
 - Observability (`server/status|environment|stop`), media convert (`voice|video`), proxy (5 global + 5 per sesi), `sessions/{session}/timelock|capping`; `me.reachoutTimelock|messageCapping`; WORKING diterbitkan ulang saat timelock/capping berubah (tumpuk WORKING dengan data sama diabaikan, timelock aktif kedaluwarsa sendiri saat `timeEnforcementEnds`).
 - Modul baru: `waha/{proxy,restrictions}.rs`, `waha/routes/{server,media,proxy}.rs`; `wa/proxy.rs` mendapat `connect_proxy`, `tls_client`, `ProxyDialer::tunnel` publik, dan error bertipe `ConnectRefused`; `media/ffmpeg.rs` mendapat `to_whatsapp_mp4`. Dependensi normal `tokio-tungstenite` 0.28 + `futures-util` (sudah ada di lockfile).

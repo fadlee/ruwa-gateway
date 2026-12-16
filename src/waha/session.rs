@@ -112,7 +112,17 @@ pub struct Session {
     pub device: Arc<DeviceInstance>,
     state: StdMutex<State>,
     activity: StdMutex<Option<i64>>,
+    seen: StdMutex<Distinct>,
 }
+
+/// WAHA `DistinctAck` / `DistinctMessages`: keys seen since the last flush
+/// (every 60 s) are dropped.
+struct Distinct {
+    keys: std::collections::HashSet<String>,
+    flushed: std::time::Instant,
+}
+
+const DISTINCT_FLUSH: Duration = Duration::from_secs(60);
 
 impl Session {
     pub fn status(&self) -> Status {
@@ -139,6 +149,16 @@ impl Session {
 
     fn targets(&self) -> Vec<Target> {
         self.state.lock().expect("session state").targets.clone()
+    }
+
+    /// Whether `key` is new since the last flush (and remember it).
+    pub fn first_seen(&self, key: String) -> bool {
+        let mut seen = self.seen.lock().expect("distinct");
+        if seen.flushed.elapsed() >= DISTINCT_FLUSH {
+            seen.keys.clear();
+            seen.flushed = std::time::Instant::now();
+        }
+        seen.keys.insert(key)
     }
 
     pub fn touch(&self) {
@@ -290,6 +310,10 @@ impl Waha {
                 ignore,
             }),
             activity: StdMutex::new(None),
+            seen: StdMutex::new(Distinct {
+                keys: Default::default(),
+                flushed: std::time::Instant::now(),
+            }),
         });
         self.sessions
             .write()

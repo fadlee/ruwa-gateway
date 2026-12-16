@@ -94,7 +94,15 @@ fn on_receipt(
     };
     let me = session.device.jid().unwrap_or_default();
     for (event, payload) in ack_payloads(&receipt, &me) {
-        waha.emit(session, event, payload);
+        let key = format!(
+            "{event}|{}-{}-{}",
+            payload["id"].as_str().unwrap_or_default(),
+            payload["ack"],
+            payload["participant"]
+        );
+        if session.first_seen(key) {
+            waha.emit(session, event, payload);
+        }
     }
 }
 
@@ -191,6 +199,11 @@ fn on_message(
     if !message::is_regular(&m.message) {
         return;
     }
+    // WAHA `DistinctMessages`: the same message may arrive twice (LID and
+    // PN chat), so dedupe on the WhatsApp id.
+    if !session.first_seen(format!("msg|{}_{}", m.is_from_me, m.id)) {
+        return;
+    }
     let waha = waha.clone();
     let session = session.clone();
     tokio::spawn(async move {
@@ -257,7 +270,7 @@ pub fn derived_events(
                 "participant": participant,
                 "reaction": {
                     "text": reaction.text.clone().unwrap_or_default(),
-                    "messageId": key.map(|k| id_from_key(k, me)),
+                    "messageId": key.map(|k| id_from_key(k, me, &chat)),
                 },
             }),
         ));
@@ -296,10 +309,19 @@ pub fn derived_events(
     out
 }
 
-/// GOWS `buildMessageIdFromKey`.
-fn id_from_key(key: &proto::MessageKey, me: Option<&str>) -> String {
-    let chat = key.remote_jid.clone().unwrap_or_default();
-    let from_me = key.from_me.unwrap_or(false);
+/// GOWS `buildMessageIdFromKey`. In a direct chat the key is written from
+/// the reactor's side: when it points at another chat (our own JID/LID),
+/// the message is in `chat` and the `fromMe` flag is flipped.
+fn id_from_key(key: &proto::MessageKey, me: Option<&str>, chat_of_event: &str) -> String {
+    let mut chat = key.remote_jid.clone().unwrap_or_default();
+    let mut from_me = key.from_me.unwrap_or(false);
+    if !ids::has_participant(chat_of_event)
+        && !chat.is_empty()
+        && ids::to_cus(&chat) != ids::to_cus(chat_of_event)
+    {
+        chat = chat_of_event.to_owned();
+        from_me = !from_me;
+    }
     let sender = if from_me {
         me.unwrap_or_default().to_owned()
     } else {

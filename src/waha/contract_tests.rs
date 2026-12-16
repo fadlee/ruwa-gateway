@@ -273,6 +273,24 @@ fn golden_reaction_revoked_edited() {
     assert_eq!(out[0].1["reaction"]["text"], "👍");
     assert_eq!(out[0].1["reaction"]["messageId"], "true_111@c.us_TARGET");
     assert!(!message::is_regular(&reaction.message));
+
+    // Seen on a real account: the reactor writes the key from its side
+    // (our LID, fromMe=false) for a message we sent in this chat.
+    let mut m = proto::Message::default();
+    let mut r = proto::message::ReactionMessage::default();
+    r.text = Some("👍".into());
+    let mut theirs = proto::MessageKey::default();
+    theirs.remote_jid = Some("198092649443583@lid".into());
+    theirs.from_me = Some(false);
+    theirs.id = Some("3EB06F".into());
+    r.key = MessageField::some(theirs);
+    m.reaction_message = MessageField::some(r);
+    let reaction = incoming("179036449935529@lid", "179036449935529@lid", false, m);
+    let out = events::derived_events(&reaction, Source::App, Some("6281@s.whatsapp.net"));
+    assert_eq!(
+        out[0].1["reaction"]["messageId"],
+        "true_179036449935529@lid_3EB06F"
+    );
     assert_schema("WAMessageReaction", &out[0].1);
     assert_schema(
         "WAHAWebhookMessageReaction",

@@ -15,18 +15,24 @@ fn is_newsletter(jid: &str) -> bool {
 }
 
 fn is_lid(jid: &str) -> bool {
-    jid.ends_with("@lid")
+    jid.ends_with("@lid") || jid.ends_with("@hosted.lid")
 }
 
 fn is_meta_ai(jid: &str) -> bool {
     jid.ends_with("@meta.ai")
 }
 
-/// Drop the `:device` part (`123:4@lid` → `123@lid`).
+/// Drop the `:device` part (`123:4@lid` → `123@lid`); hosted (Cloud API)
+/// devices map to their user server (`@hosted.lid` → `@lid`).
 fn normalize(jid: &str) -> String {
     match jid.split_once('@') {
         Some((user, server)) => {
             let user = user.split(':').next().unwrap_or(user);
+            let server = if server == "hosted.lid" {
+                "lid"
+            } else {
+                server
+            };
             format!("{user}@{server}")
         }
         None => jid.to_owned(),
@@ -157,6 +163,8 @@ mod tests {
     fn cus_format() {
         assert_eq!(to_cus("111@s.whatsapp.net"), "111@c.us");
         assert_eq!(to_cus("111:12@s.whatsapp.net"), "111@c.us");
+        assert_eq!(to_cus("179:99@hosted.lid"), "179@lid");
+        assert_eq!(to_cus("179:3@lid"), "179@lid");
         assert_eq!(to_cus("111@c.us"), "111@c.us");
         assert_eq!(to_cus("222:3@lid"), "222@lid");
         assert_eq!(to_cus("123-456@g.us"), "123-456@g.us");

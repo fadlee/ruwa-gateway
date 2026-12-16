@@ -88,11 +88,12 @@ fn bad_values(field: &str, values: &str) -> WahaError {
     )
 }
 
-fn parse_bool(field: &str, raw: Option<&str>) -> WahaResult<Option<bool>> {
+/// WAHA `BooleanString` + `@IsBoolean()` for a query value.
+pub(super) fn parse_bool(field: &str, raw: Option<&str>) -> WahaResult<Option<bool>> {
     match raw {
         None | Some("") => Ok(None),
-        Some("true" | "1") => Ok(Some(true)),
-        Some("false" | "0") => Ok(Some(false)),
+        Some("true" | "True" | "1") => Ok(Some(true)),
+        Some("false" | "False" | "0") => Ok(Some(false)),
         Some(_) => Err(WahaError::object(
             StatusCode::BAD_REQUEST,
             json!({"statusCode": 400, "message": [format!("{field} must be a boolean value")], "error": "Bad Request"}),

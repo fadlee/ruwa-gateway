@@ -29,6 +29,36 @@ pub fn routes() -> Router<std::sync::Arc<Waha>> {
         .route("/api/sessions/{session}/stop", post(stop))
         .route("/api/sessions/{session}/logout", post(logout))
         .route("/api/sessions/{session}/restart", post(restart))
+        .route("/api/sessions/{session}/timelock", get(timelock))
+        .route("/api/sessions/{session}/capping", get(capping))
+}
+
+/// `ReachoutTimelockData`, fetched fresh from WhatsApp (and tracked).
+async fn timelock(State(waha): St, Path(name): Path<String>) -> WahaResult<Json<Value>> {
+    let session = waha.get_or_404(&name).await?;
+    let client = crate::usecase::send::must_login(&session.device)?;
+    let state = client
+        .mex()
+        .fetch_reachout_timelock()
+        .await
+        .map_err(|e| crate::waha::error::WahaError::internal(e.to_string()))?;
+    let data = crate::waha::restrictions::timelock_data(&state);
+    waha.update_timelock(&session, data.clone());
+    Ok(Json(data))
+}
+
+/// `MessageCappingData`, fetched fresh from WhatsApp (and tracked).
+async fn capping(State(waha): St, Path(name): Path<String>) -> WahaResult<Json<Value>> {
+    let session = waha.get_or_404(&name).await?;
+    let client = crate::usecase::send::must_login(&session.device)?;
+    let state = client
+        .mex()
+        .fetch_new_chat_message_capping_info()
+        .await
+        .map_err(|e| crate::waha::error::WahaError::internal(e.to_string()))?;
+    let data = crate::waha::restrictions::capping_data(&state);
+    waha.update_capping(&session, data.clone());
+    Ok(Json(data))
 }
 
 #[derive(Debug, Default, Deserialize)]

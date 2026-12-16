@@ -52,6 +52,9 @@ chrono-tz = "0.10.4"
 # `WHATSAPP_PROXY` for the SDK's media client; same major as whatsapp-rust's ureq-client.
 ureq = { version = "3", default-features = false, features = ["rustls", "socks-proxy"] }
 url = "2"
+# WAHA `POST /api/proxy/probe/websocket`; same major as axum's.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

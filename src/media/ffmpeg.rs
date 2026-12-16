@@ -175,6 +175,39 @@ pub async fn transcode_video(
     Ok(Some(tokio::fs::read(out).await?))
 }
 
+/// WAHA `WhatsAppVideo`: H.264 yuv420p with even dimensions and the moov
+/// atom up front, every stream kept.
+pub async fn to_whatsapp_mp4(input: &Path) -> anyhow::Result<Vec<u8>> {
+    let dir = tempfile::tempdir()?;
+    let out = dir.path().join("output.mp4");
+    let (i, o) = (path_str(input)?, path_str(&out)?);
+    run(
+        "ffmpeg",
+        &[
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-i",
+            i,
+            "-c:v",
+            "libx264",
+            "-map",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "-vf",
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+            "-movflags",
+            "+faststart",
+            "-y",
+            o,
+        ],
+    )
+    .await?;
+    Ok(tokio::fs::read(out).await?)
+}
+
 /// Convert to OGG Opus mono 48kHz for voice notes (GOWA PTT conversion).
 pub async fn to_ogg_opus(input: &Path) -> anyhow::Result<Vec<u8>> {
     let dir = tempfile::tempdir()?;

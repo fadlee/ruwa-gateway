@@ -97,6 +97,14 @@ impl ProxyUrl {
         self.scheme
     }
 
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     /// `host:port` with IPv6 in brackets.
     fn authority(host: &str, port: u16) -> String {
         if host.contains(':') {
@@ -220,7 +228,8 @@ impl ProxyDialer {
         Self { url, tls }
     }
 
-    async fn dial_inner(&self, host: &str, port: u16) -> anyhow::Result<BoxedStream> {
+    /// A tunnel through the proxy to `host:port`.
+    pub async fn tunnel(&self, host: &str, port: u16) -> anyhow::Result<BoxedStream> {
         let p = &self.url;
         let tcp = TcpStream::connect((p.host.as_str(), p.port))
             .await
@@ -260,11 +269,47 @@ impl ProxyDialer {
 #[async_trait]
 impl StreamDialer for ProxyDialer {
     async fn dial(&self, host: &str, port: u16) -> Result<BoxedStream, TokioTransportError> {
-        self.dial_inner(host, port)
+        self.tunnel(host, port)
             .await
             .map_err(|e| TokioTransportError::Custom(e.into()))
     }
 }
+
+/// Opens the connection to the proxy itself (TLS too for `https`): no
+/// tunnel, no credentials. Returns the address it was opened to.
+pub async fn connect_proxy(url: &ProxyUrl) -> anyhow::Result<(BoxedStream, std::net::SocketAddr)> {
+    let tcp = TcpStream::connect((url.host.as_str(), url.port)).await?;
+    let peer = tcp.peer_addr()?;
+    if url.scheme == Scheme::Https {
+        let tls = default_tls_connector()?.wrap(&url.host, tcp).await?;
+        return Ok((Box::new(tls), peer));
+    }
+    Ok((Box::new(tcp), peer))
+}
+
+/// TLS to `host` over an established stream (a tunnel), verified against the
+/// webpki roots like the WhatsApp connection.
+pub async fn tls_client(host: &str, stream: BoxedStream) -> anyhow::Result<BoxedStream> {
+    let tls = default_tls_connector()?.wrap(host, stream).await?;
+    Ok(Box::new(tls))
+}
+
+/// A proxy that answered `CONNECT` itself (407, 403, 502...) instead of
+/// opening the tunnel.
+#[derive(Debug)]
+pub struct ConnectRefused {
+    pub status: u16,
+    target: String,
+    line: String,
+}
+
+impl fmt::Display for ConnectRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CONNECT to {} failed: {}", self.target, self.line)
+    }
+}
+
+impl std::error::Error for ConnectRefused {}
 
 /// RFC 1928 `CONNECT` with optional RFC 1929 username/password auth. The
 /// target is sent as a domain name unless it is an IP literal.
@@ -397,6 +442,12 @@ pub async fn http_connect<S: AsyncRead + AsyncWrite + Unpin>(
         .and_then(|c| c.parse::<u16>().ok());
     match code {
         Some(c) if (200..300).contains(&c) && status_line.starts_with("HTTP/") => Ok(()),
+        Some(status) if status_line.starts_with("HTTP/") => Err(ConnectRefused {
+            status,
+            target,
+            line: status_line.to_owned(),
+        }
+        .into()),
         _ => bail!("CONNECT to {target} failed: {status_line}"),
     }
 }
@@ -555,6 +606,7 @@ mod tests {
         });
         let err = http_connect(&mut client, "h", 443, None).await.unwrap_err();
         assert!(err.to_string().contains("407"), "{err}");
+        assert_eq!(err.downcast_ref::<ConnectRefused>().unwrap().status, 407);
     }
 
     /// End to end through a real socket: dialer → fake HTTP proxy.

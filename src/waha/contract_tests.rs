@@ -1489,6 +1489,7 @@ async fn harness(key: ApiKey) -> Harness {
             global_webhook: None,
             ignore: IgnoreDefaults::default(),
             worker_id: None,
+            env_proxy: None,
         },
     )
     .await
@@ -2407,4 +2408,489 @@ async fn rsvp_opens_with_kept_event_and_alias_forms() {
     assert_eq!(payload["eventResponse"]["response"], "GOING");
     assert_eq!(payload["eventCreationKey"]["id"], "true_111@c.us_EVT1");
     assert_schema("WAHAWebhookEventResponse", &env("event.response", payload));
+}
+
+// ---- Stage 4: observability, media, proxy, timelock and capping ----
+
+#[test]
+fn stage4_routes_exist_in_spec() {
+    let routes = [
+        ("get", "/api/server/status"),
+        ("get", "/api/server/environment"),
+        ("post", "/api/server/stop"),
+        ("post", "/api/{session}/media/convert/voice"),
+        ("post", "/api/{session}/media/convert/video"),
+        ("post", "/api/proxy/info"),
+        ("post", "/api/proxy/probe/connect"),
+        ("post", "/api/proxy/probe/http"),
+        ("post", "/api/proxy/probe/exit-ip"),
+        ("post", "/api/proxy/probe/websocket"),
+        ("post", "/api/sessions/{session}/proxy/info"),
+        ("post", "/api/sessions/{session}/proxy/probe/connect"),
+        ("post", "/api/sessions/{session}/proxy/probe/http"),
+        ("post", "/api/sessions/{session}/proxy/probe/exit-ip"),
+        ("post", "/api/sessions/{session}/proxy/probe/websocket"),
+        ("get", "/api/sessions/{session}/timelock"),
+        ("get", "/api/sessions/{session}/capping"),
+    ];
+    for (method, path) in routes {
+        assert!(
+            SPEC["paths"][path].get(method).is_some(),
+            "{method} {path} not in openapi.json"
+        );
+    }
+}
+
+#[tokio::test]
+async fn server_status_environment_stop() {
+    let h = open().await;
+    let (status, body) = call(&h.app, "GET", "/api/server/status", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_schema("ServerStatusResponse", &body);
+    let (start, uptime) = (
+        body["startTimestamp"].as_i64().unwrap(),
+        body["uptime"].as_i64().unwrap(),
+    );
+    let now = chrono::Utc::now().timestamp_millis();
+    assert!(start <= now && uptime >= 0 && start + uptime <= now + 5);
+    assert_eq!(body["worker"]["id"], "");
+
+    let (status, body) = call(&h.app, "GET", "/api/server/environment", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let keys: Vec<&String> = body.as_object().unwrap().keys().collect();
+    assert!(
+        keys.iter()
+            .all(|k| k.starts_with("WAHA_") || k.starts_with("WHATSAPP_") || *k == "DEBUG"),
+        "{keys:?}"
+    );
+    let (status, body) = call(&h.app, "GET", "/api/server/environment?all=True", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.get("PATH").is_some() || std::env::var("PATH").is_err());
+    let (status, body) = call(&h.app, "GET", "/api/server/environment?all=yes", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], json!(["all must be a boolean value"]));
+
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/api/server/stop",
+        Some(json!({"force": "x"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], json!(["force must be a boolean value"]));
+    // A bodiless POST is `{}`; the test build never signals the process.
+    let (status, body) = call(&h.app, "POST", "/api/server/stop", None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_schema("StopResponse", &body);
+    assert_eq!(body, json!({"stopping": true}));
+}
+
+#[tokio::test]
+async fn media_convert_needs_a_session() {
+    let h = open().await;
+    let (status, _) = call(
+        &h.app,
+        "POST",
+        "/api/nope/media/convert/voice",
+        Some(json!({"data": "AAAA"})),
+    )
+    .await;
+    // `WorkingSessionParam`: a missing session is a 422.
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = call(
+        &h.app,
+        "POST",
+        "/api/nope/media/convert/video",
+        Some(json!({"url": "https://example.com/v.mp4"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[test]
+fn media_convert_answers_base64_file_for_json() {
+    use axum::http::{HeaderMap, HeaderValue, header};
+    let mut json_accept = HeaderMap::new();
+    json_accept.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+    let res = super::routes::media::file_response(
+        &json_accept,
+        b"OggS".to_vec(),
+        super::routes::media::VOICE_MIME,
+        "output.opus",
+    );
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let res = super::routes::media::file_response(
+        &HeaderMap::new(),
+        b"mp4".to_vec(),
+        super::routes::media::VIDEO_MIME,
+        "output.mp4",
+    );
+    assert_eq!(res.status(), StatusCode::CREATED);
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(
+        res.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"output.mp4\""
+    );
+}
+
+#[tokio::test]
+async fn media_convert_json_body_is_base64_file() {
+    let h = open().await;
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/nope/media/convert/voice")
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let res = h.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    // The JSON shape itself.
+    let res = super::routes::media::file_response(
+        &{
+            let mut m = axum::http::HeaderMap::new();
+            m.insert("accept", "application/json".parse().unwrap());
+            m
+        },
+        vec![1, 2, 3],
+        super::routes::media::VOICE_MIME,
+        "output.opus",
+    );
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_schema("Base64File", &body);
+    assert_eq!(
+        body,
+        json!({"mimetype": "audio/ogg; codecs=opus", "data": "AQID"})
+    );
+}
+
+/// A port nothing listens on.
+async fn closed_port() -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap().to_string();
+    drop(l);
+    addr
+}
+
+#[tokio::test]
+async fn proxy_info_and_probe_shapes() {
+    let h = open().await;
+    let proxy = json!({"server": "proxy.example.com:3128", "username": "u", "password": "secret"});
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/api/proxy/info",
+        Some(json!({"proxy": proxy})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_schema("ProxyInfo", &body);
+    assert_eq!(
+        body,
+        json!({"source": "request", "url": "http://proxy.example.com:3128/", "username": "u"})
+    );
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/api/proxy/info",
+        Some(json!({"proxy": {"server": "ftp://h:1"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body["message"],
+        "Unsupported proxy scheme 'ftp' - use one of http, https, socks5"
+    );
+
+    let closed = closed_port().await;
+    let p = json!({"server": closed});
+    let cases = [
+        (
+            "/api/proxy/probe/connect",
+            json!({"proxy": p, "timeout": 2000}),
+            "ProxyConnectResult",
+        ),
+        (
+            "/api/proxy/probe/http",
+            json!({"proxy": p, "timeout": 2000}),
+            "ProxyHttpResult",
+        ),
+        (
+            "/api/proxy/probe/exit-ip",
+            json!({"proxy": p, "timeout": 2000}),
+            "ProxyExitIpResult",
+        ),
+        (
+            "/api/proxy/probe/websocket",
+            json!({"proxy": p, "timeout": 2000, "duration": 1000}),
+            "ProxyWebSocketResult",
+        ),
+    ];
+    for (path, req, schema_name) in cases {
+        let (status, body) = call(&h.app, "POST", path, Some(req)).await;
+        assert_eq!(status, StatusCode::CREATED, "{path}: {body}");
+        assert_schema(schema_name, &body);
+        assert_eq!(body["ok"], false, "{path}");
+        assert_eq!(
+            body["error"]["code"], "PROXY_CONNECTION_REFUSED",
+            "{path}: {body}"
+        );
+    }
+    let (_, body) = call(
+        &h.app,
+        "POST",
+        "/api/proxy/probe/http",
+        Some(json!({"proxy": p})),
+    )
+    .await;
+    assert_eq!(body["url"], "https://web.whatsapp.com/");
+    assert_eq!(body["method"], "HEAD");
+    let (_, body) = call(
+        &h.app,
+        "POST",
+        "/api/proxy/probe/exit-ip",
+        Some(json!({"proxy": p})),
+    )
+    .await;
+    assert_eq!(body["url"], "https://ifconfig.me/ip");
+}
+
+#[tokio::test]
+async fn proxy_validate_first() {
+    let h = open().await;
+    let cases = [
+        (
+            "/api/proxy/info",
+            json!({}),
+            json!(["proxy should not be null or undefined"]),
+        ),
+        (
+            "/api/proxy/probe/connect",
+            json!({"proxy": {"server": "h:1", "scheme": "ftp"}, "timeout": 70000}),
+            json!([
+                "proxy.scheme must be one of the following values: http, https, socks5",
+                "timeout must not be greater than 60000",
+            ]),
+        ),
+        (
+            "/api/proxy/probe/http",
+            json!({"proxy": {"server": "h:1"}, "method": "POST", "url": "ws://x"}),
+            json!([
+                "url must be a URL address",
+                "method must be one of the following values: GET, HEAD",
+            ]),
+        ),
+        (
+            "/api/proxy/probe/websocket",
+            json!({"proxy": {"server": "h:1"}, "duration": 10, "pingInterval": -1, "url": "https://x"}),
+            json!([
+                "url must be a URL address",
+                "duration must not be less than 1000",
+                "pingInterval must not be less than 0",
+            ]),
+        ),
+        (
+            "/api/sessions/default/proxy/probe/connect",
+            json!({"timeout": "10"}),
+            json!([
+                "timeout must not be greater than 60000",
+                "timeout must not be less than 1000",
+                "timeout must be an integer number",
+            ]),
+        ),
+    ];
+    for (path, req, messages) in cases {
+        let (status, body) = call(&h.app, "POST", path, Some(req)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert_eq!(body["message"], messages, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn session_proxy_sources() {
+    let h = open().await;
+    let (status, body) = call(&h.app, "POST", "/api/sessions/nope/proxy/info", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["message"], "Session not found");
+
+    call(
+        &h.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"name": "plain", "start": false})),
+    )
+    .await;
+    let (status, body) = call(&h.app, "POST", "/api/sessions/plain/proxy/info", None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["message"], "The session does not use a proxy");
+    let (status, _) = call(
+        &h.app,
+        "POST",
+        "/api/sessions/plain/proxy/probe/connect",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let closed = closed_port().await;
+    let config =
+        json!({"proxy": {"server": closed, "scheme": "socks5", "username": "u", "password": "p"}});
+    let (status, _) = call(
+        &h.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"name": "proxied", "start": false, "config": config})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, body) = call(&h.app, "POST", "/api/sessions/proxied/proxy/info", None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_schema("ProxyInfo", &body);
+    assert_eq!(
+        body,
+        json!({"source": "session", "url": format!("socks5://{closed}"), "username": "u"})
+    );
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/api/sessions/proxied/proxy/probe/connect",
+        Some(json!({"timeout": 2000})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_schema("ProxyConnectResult", &body);
+    assert_eq!(body["error"]["code"], "PROXY_CONNECTION_REFUSED");
+}
+
+#[tokio::test]
+async fn timelock_and_capping_routes() {
+    let h = open().await;
+    for path in ["/api/sessions/nope/timelock", "/api/sessions/nope/capping"] {
+        let (status, _) = call(&h.app, "GET", path, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    call(
+        &h.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"name": "default", "start": false})),
+    )
+    .await;
+    // Not connected: WAHA's error for a session that is not ready.
+    let (status, _) = call(&h.app, "GET", "/api/sessions/default/timelock", None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[test]
+fn restriction_shapes() {
+    use crate::wa::sdk::{CappingStatus, NewChatMessageCapping, ReachoutTimelock};
+    let mut t = ReachoutTimelock::default();
+    t.is_active = Some(true);
+    t.enforcement_type = Some("RESTRICT_ALL_COMPANIONS".into());
+    t.time_enforcement_ends = Some("1784477333".into());
+    let timelock = super::restrictions::timelock_data(&t);
+    assert_schema("ReachoutTimelockData", &timelock);
+    let mut c = NewChatMessageCapping::default();
+    c.capping_status = Some(CappingStatus::from("CAPPED"));
+    c.total_quota = Some(1000);
+    c.used_quota = Some(1000);
+    let capping = super::restrictions::capping_data(&c);
+    assert_schema("MessageCappingData", &capping);
+
+    let mut me = me().unwrap();
+    me["reachoutTimelock"] = timelock.clone();
+    me["messageCapping"] = capping.clone();
+    assert_schema("MeInfo", &me);
+
+    let payload = session::status_payload(
+        "default",
+        Status::Working,
+        &[(Status::Working, 1), (Status::Working, 2)],
+        Some(json!({"reachoutTimelock": timelock})),
+    );
+    assert_schema("WASessionStatusBody", &payload);
+    assert_schema("WAHAWebhookSessionStatus", &env("session.status", payload));
+}
+
+#[tokio::test]
+async fn working_is_reissued_with_restrictions() {
+    let h = open().await;
+    call(
+        &h.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"name": "default", "start": false})),
+    )
+    .await;
+    let s = h.waha.get("default").await.unwrap();
+    let ends = chrono::Utc::now().timestamp() + 3600;
+    let active = json!({"enforcementType": "RESTRICT_ALL_COMPANIONS", "isActive": true, "timeEnforcementEnds": ends});
+
+    // Not WORKING: stored, no status.
+    h.waha.update_timelock(&s, active.clone());
+    assert_eq!(s.status_trail(), (vec![], None));
+
+    h.waha.set_status(&s, Status::Working, None);
+    assert_eq!(
+        s.status_trail(),
+        (
+            vec![Status::Working],
+            Some(json!({"reachoutTimelock": active}))
+        )
+    );
+    // Same data again: collapsed.
+    h.waha.set_status(&s, Status::Working, None);
+    assert_eq!(s.status_trail().0.len(), 1);
+
+    let capped = json!({"cappingStatus": "CAPPED", "totalQuota": 10, "usedQuota": 10, "cycleStart": null, "cycleEnd": null, "mvStatus": null, "oteStatus": null});
+    h.waha.update_capping(&s, capped.clone());
+    assert_eq!(
+        s.status_trail(),
+        (
+            vec![Status::Working, Status::Working],
+            Some(json!({"messageCapping": capped}))
+        )
+    );
+    // A reconnect carries both.
+    h.waha.set_status(&s, Status::Starting, None);
+    h.waha.set_status(&s, Status::Working, None);
+    assert_eq!(
+        s.status_trail().1,
+        Some(json!({"reachoutTimelock": active, "messageCapping": capped}))
+    );
+
+    let mut lifted = active.clone();
+    lifted["isActive"] = false.into();
+    h.waha.update_timelock(&s, lifted.clone());
+    assert_eq!(
+        s.status_trail().1,
+        Some(json!({"reachoutTimelock": lifted}))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn timelock_expires_at_its_end() {
+    let h = open().await;
+    call(
+        &h.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"name": "default", "start": false})),
+    )
+    .await;
+    let s = h.waha.get("default").await.unwrap();
+    h.waha.set_status(&s, Status::Working, None);
+    let ends = chrono::Utc::now().timestamp() + 60;
+    let active =
+        json!({"enforcementType": "DEFAULT", "isActive": true, "timeEnforcementEnds": ends});
+    h.waha.update_timelock(&s, active.clone());
+    tokio::time::sleep(std::time::Duration::from_secs(61)).await;
+    let mut lifted = active;
+    lifted["isActive"] = false.into();
+    assert_eq!(
+        s.status_trail().1,
+        Some(json!({"reachoutTimelock": lifted}))
+    );
 }

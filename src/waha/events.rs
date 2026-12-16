@@ -39,6 +39,26 @@ pub async fn run(waha: Arc<Waha>, mut rx: mpsc::UnboundedReceiver<Observation>) 
     }
 }
 
+/// The account restrictions as WhatsApp Web reads them at launch; failures
+/// (an account without capping) are only logged.
+async fn fetch_restrictions(waha: Arc<Waha>, session: Arc<Session>) {
+    let Some(client) = session.device.client() else {
+        return;
+    };
+    match client.mex().fetch_reachout_timelock().await {
+        Ok(t) => waha.update_timelock(&session, super::restrictions::timelock_data(&t)),
+        Err(error) => {
+            tracing::debug!(session = %session.name, %error, "reachout timelock fetch failed")
+        }
+    }
+    match client.mex().fetch_new_chat_message_capping_info().await {
+        Ok(c) => waha.update_capping(&session, super::restrictions::capping_data(&c)),
+        Err(error) => {
+            tracing::debug!(session = %session.name, %error, "message capping fetch failed")
+        }
+    }
+}
+
 fn failed(waha: &Waha, session: &Arc<Session>, reason: &str) {
     waha.set_status(session, Status::Failed, Some(json!({"reason": reason})));
 }
@@ -50,6 +70,10 @@ fn on_event(waha: &Arc<Waha>, session: &Arc<Session>, event: &Event) {
         Event::Connected(_) => {
             session.touch();
             waha.set_status(session, Status::Working, None);
+            tokio::spawn(fetch_restrictions(waha.clone(), session.clone()));
+        }
+        Event::ReachoutTimelockUpdate(update) => {
+            waha.update_timelock(session, super::restrictions::timelock_data(&update.state));
         }
         Event::Disconnected(_) => {
             if matches!(session.status(), Status::Working) {

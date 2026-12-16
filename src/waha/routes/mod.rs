@@ -9,8 +9,11 @@ pub mod files;
 pub mod groups;
 pub mod labels;
 pub mod lids;
+pub mod media;
 pub mod pairing;
 pub mod profile;
+pub mod proxy;
+pub mod server;
 pub mod sessions;
 pub mod status;
 
@@ -55,13 +58,24 @@ where
     }
 }
 
+/// A JSON body that may be missing (NestJS reads a bodiless POST as `{}`).
+pub fn loose_json(raw: &axum::body::Bytes) -> Result<Value, WahaError> {
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Object(Default::default()));
+    }
+    serde_json::from_slice(raw).map_err(|e| WahaError::bad_request(e.to_string()))
+}
+
 pub fn router(waha: Arc<Waha>, auth: Auth) -> Router {
     Router::new()
         .route("/ping", get(ping))
         .route("/health", get(health))
         .route("/api/version", get(version))
         .route("/api/server/version", get(version))
+        .merge(server::routes())
         .merge(sessions::routes())
+        .merge(proxy::routes())
+        .merge(media::routes())
         .merge(pairing::routes())
         .merge(chatting::routes())
         .merge(profile::routes())

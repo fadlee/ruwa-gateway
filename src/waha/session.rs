@@ -88,6 +88,9 @@ pub struct Settings {
     /// `WAHA_SESSION_CONFIG_IGNORE_*` defaults.
     pub ignore: IgnoreDefaults,
     pub worker_id: Option<String>,
+    /// `WHATSAPP_PROXY_SERVER` (+ scheme, credentials), as WAHA resolves a
+    /// session's proxy when its config has none.
+    pub env_proxy: Option<super::proxy::ProxyConfig>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -101,6 +104,8 @@ pub struct IgnoreDefaults {
 struct State {
     status: Status,
     history: VecDeque<(Status, i64)>,
+    /// The data of the last emitted status, to collapse repeated WORKING.
+    data: Option<Value>,
     /// `SessionConfig` as the client sent it (`null` when none).
     config: Value,
     targets: Vec<Target>,
@@ -120,6 +125,8 @@ pub struct Session {
     pub pictures: super::cache::TtlCache<Option<String>>,
     /// Latest ack per own message id (the chat store keeps none).
     pub acks: super::cache::TtlCache<i64>,
+    /// Reachout timelock and message capping, as last seen.
+    pub restrictions: StdMutex<super::restrictions::Restrictions>,
 }
 
 /// WAHA `DistinctAck` / `DistinctMessages`: keys seen since the last flush
@@ -134,6 +141,16 @@ const DISTINCT_FLUSH: Duration = Duration::from_secs(60);
 impl Session {
     pub fn status(&self) -> Status {
         self.state.lock().expect("session state").status
+    }
+
+    /// The status history (oldest first) and the last status data.
+    #[cfg(test)]
+    pub fn status_trail(&self) -> (Vec<Status>, Option<Value>) {
+        let state = self.state.lock().expect("session state");
+        (
+            state.history.iter().map(|(s, _)| *s).collect(),
+            state.data.clone(),
+        )
     }
 
     pub fn config(&self) -> Value {
@@ -199,6 +216,15 @@ impl Session {
             me.insert("lid".into(), lid.to_non_ad().to_string().into());
         }
         me.insert("jid".into(), pn.to_string().into());
+        let restrictions = self.restrictions.lock().expect("restrictions");
+        me.insert(
+            "reachoutTimelock".into(),
+            restrictions.timelock().unwrap_or(Value::Null),
+        );
+        me.insert(
+            "messageCapping".into(),
+            restrictions.capping().unwrap_or(Value::Null),
+        );
         me.insert("pushName".into(), client.push_name().into());
         Some(Value::Object(me))
     }
@@ -256,20 +282,40 @@ fn parse_config(config: &Value, defaults: IgnoreDefaults) -> WahaResult<(Vec<Tar
     ))
 }
 
+/// `config.proxy` as WAHA's `ProxyConfig`, when it names a server.
+pub fn saved_proxy(config: &Value) -> Option<super::proxy::ProxyConfig> {
+    let proxy = config.get("proxy").filter(|p| !p.is_null())?;
+    let field = |k: &str| {
+        proxy
+            .get(k)
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    let server = field("server")?.trim().to_owned();
+    (!server.is_empty()).then(|| super::proxy::ProxyConfig {
+        scheme: field("scheme"),
+        server,
+        username: field("username"),
+        password: field("password"),
+    })
+}
+
 /// `config.proxy` → the slot's proxy URL (`""` without one).
 fn config_proxy(config: &Value) -> WahaResult<String> {
-    let Some(proxy) = config.get("proxy").filter(|p| !p.is_null()) else {
+    let Some(proxy) = saved_proxy(config) else {
         return Ok(String::new());
     };
-    let field = |k: &str| proxy.get(k).and_then(Value::as_str).unwrap_or_default();
-    let server = field("server").trim();
-    if server.is_empty() {
-        return Ok(String::new());
-    }
-    let url = super::config::proxy_url(server, "http", field("username"), field("password"));
-    crate::wa::proxy::ProxyUrl::parse(&url)
+    let url = proxy.url().map_err(|e| {
+        WahaError::bad_request(format!(
+            "config.proxy: {}",
+            e.body["message"].as_str().unwrap_or_default()
+        ))
+    })?;
+    crate::wa::proxy::ProxyUrl::parse(url.as_str())
         .map_err(|e| WahaError::bad_request(format!("config.proxy: {e}")))?;
-    Ok(url)
+    // Same form as before `scheme` was honoured (no root path).
+    Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
 pub struct Waha {
@@ -329,6 +375,7 @@ impl Waha {
             state: StdMutex::new(State {
                 status: Status::Stopped,
                 history: VecDeque::new(),
+                data: None,
                 config,
                 targets,
                 ignore,
@@ -338,6 +385,7 @@ impl Waha {
             tags: Default::default(),
             pictures: super::cache::TtlCache::new(Duration::from_secs(24 * 60 * 60)),
             acks: super::cache::TtlCache::new(Duration::from_secs(7 * 24 * 60 * 60)),
+            restrictions: Default::default(),
             seen: StdMutex::new(Distinct {
                 keys: Default::default(),
                 flushed: std::time::Instant::now(),
@@ -559,14 +607,23 @@ impl Waha {
             .map_err(WahaError::from)
     }
 
-    /// Record a status and emit `session.status` when it changed.
-    pub fn set_status(&self, session: &Arc<Session>, status: Status, data: Option<Value>) {
+    /// Record a status and emit `session.status` when it changed. WORKING
+    /// is re-issued when its data changes (WAHA `setStatus`): a plain one
+    /// carries the active account restrictions.
+    pub fn set_status(&self, session: &Arc<Session>, status: Status, mut data: Option<Value>) {
+        if status == Status::Working && data.is_none() {
+            data = session.restrictions.lock().expect("restrictions").carry();
+        }
+        if matches!(status, Status::Stopped | Status::Failed) {
+            session.restrictions.lock().expect("restrictions").stop();
+        }
         let history: Vec<(Status, i64)> = {
             let mut state = session.state.lock().expect("session state");
-            if state.status == status {
+            if state.status == status && (status != Status::Working || state.data == data) {
                 return;
             }
             state.status = status;
+            state.data = data.clone();
             state
                 .history
                 .push_back((status, chrono::Utc::now().timestamp_millis()));
@@ -581,6 +638,62 @@ impl Waha {
             "session.status",
             status_payload(&session.name, status, &history, data),
         );
+    }
+
+    /// A fresh timelock state (event or fetch): stored, expired when the
+    /// enforcement ends, and pushed as a re-issued WORKING.
+    pub fn update_timelock(self: &Arc<Self>, session: &Arc<Session>, data: Value) {
+        let now = chrono::Utc::now().timestamp_millis();
+        let Some(change) = session
+            .restrictions
+            .lock()
+            .expect("restrictions")
+            .set_timelock(data, now)
+        else {
+            return;
+        };
+        tracing::info!(session = %session.name, timelock = %change.data, "reachout timelock updated");
+        if let Some(ms) = change.expire_in {
+            let (waha, s) = (self.clone(), session.clone());
+            let task = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                let expired = s
+                    .restrictions
+                    .lock()
+                    .expect("restrictions")
+                    .expire(change.generation);
+                if let Some(data) = expired {
+                    waha.reissue(&s, json!({"reachoutTimelock": data}));
+                }
+            });
+            session
+                .restrictions
+                .lock()
+                .expect("restrictions")
+                .set_expiry(task.abort_handle());
+        }
+        self.reissue(session, json!({"reachoutTimelock": change.data}));
+    }
+
+    /// A fresh message capping state, pushed as a re-issued WORKING when it
+    /// changed.
+    pub fn update_capping(&self, session: &Arc<Session>, data: Value) {
+        if !session
+            .restrictions
+            .lock()
+            .expect("restrictions")
+            .set_capping(data.clone())
+        {
+            return;
+        }
+        tracing::info!(session = %session.name, capping = %data, "message capping updated");
+        self.reissue(session, json!({"messageCapping": data}));
+    }
+
+    fn reissue(&self, session: &Arc<Session>, data: Value) {
+        if session.status() == Status::Working {
+            self.set_status(session, Status::Working, Some(data));
+        }
     }
 
     /// Deliver `event` to the global webhook and the session's webhooks
@@ -712,5 +825,10 @@ mod tests {
             .unwrap(),
             "http://u:p@localhost:3128"
         );
+        assert_eq!(
+            config_proxy(&json!({"proxy": {"scheme": "socks5", "server": "h:1080"}})).unwrap(),
+            "socks5://h:1080"
+        );
+        assert!(config_proxy(&json!({"proxy": {"server": "ftp://h:1"}})).is_err());
     }
 }

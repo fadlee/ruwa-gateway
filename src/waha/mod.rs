@@ -16,6 +16,8 @@ pub mod labels;
 pub mod message;
 pub mod polls;
 pub mod presence;
+pub mod proxy;
+pub mod restrictions;
 pub mod routes;
 pub mod rsvp;
 pub mod session;
@@ -116,6 +118,7 @@ fn global_webhook(cfg: &WahaConfig) -> anyhow::Result<Option<webhook::Target>> {
 
 /// `ruwa waha`.
 pub async fn run(cfg: WahaConfig) -> anyhow::Result<()> {
+    routes::server::mark_started();
     let proxy = match cfg.proxy().map_err(anyhow::Error::msg)? {
         Some(url) => Some(Arc::new(crate::wa::proxy::Proxy::new(url)?)),
         None => None,
@@ -176,6 +179,7 @@ pub async fn run(cfg: WahaConfig) -> anyhow::Result<()> {
             broadcast: cfg.ignore_broadcast,
         },
         worker_id: cfg.worker_id.clone(),
+        env_proxy: cfg.env_proxy(),
     };
     let waha = Waha::load(
         engine.devices.clone(),

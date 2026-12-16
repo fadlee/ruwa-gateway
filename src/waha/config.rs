@@ -365,6 +365,18 @@ impl WahaConfig {
             .map_err(|e| format!("invalid WHATSAPP_PROXY_SERVER: {e}"))
     }
 
+    /// `WHATSAPP_PROXY_SERVER` as WAHA's `ProxyConfig`; `None` without a server.
+    pub fn env_proxy(&self) -> Option<super::proxy::ProxyConfig> {
+        let server = self.proxy_server.trim();
+        let opt = |v: &str| (!v.is_empty()).then(|| v.to_owned());
+        (!server.is_empty()).then(|| super::proxy::ProxyConfig {
+            scheme: opt(&self.proxy_server_scheme),
+            server: server.to_owned(),
+            username: opt(&self.proxy_server_username),
+            password: opt(&self.proxy_server_password),
+        })
+    }
+
     pub fn retry_policy(&self) -> Result<Option<RetryPolicy>, String> {
         match self.hook_retries_policy.as_deref().map(str::trim) {
             None | Some("") => Ok(None),

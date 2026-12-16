@@ -398,14 +398,38 @@ pub fn derived(update: &GroupUpdate, now_ms: i64, is_me: impl Fn(&Jid) -> bool) 
             requests,
             ..
         } => {
-            for r in requests {
+            // A request made through an invite link arrives as an empty
+            // `<created_membership_requests>`: the requester is the
+            // notification's author (`participant` / `participant_pn`).
+            let author = || {
+                update.participant.as_ref().map(|jid| {
+                    (
+                        jid.to_string(),
+                        update.participant_pn.as_ref().map(|j| j.to_string()),
+                    )
+                })
+            };
+            let requesters: Vec<(String, Option<String>)> = if requests.is_empty() {
+                author().into_iter().collect()
+            } else {
+                requests
+                    .iter()
+                    .map(|r| {
+                        (
+                            r.jid.to_string(),
+                            r.phone_number.as_ref().map(|j| j.to_string()),
+                        )
+                    })
+                    .collect()
+            };
+            for (jid, pn) in requesters {
                 out.events.push((
                     "group.v2.participants.join-request",
                     json!({
                         "group": group,
                         "action": "created",
-                        "requesterId": ids::to_cus(&r.jid.to_string()),
-                        "requesterPn": r.phone_number.as_ref().map(|j| ids::to_cus(&j.to_string())),
+                        "requesterId": ids::to_cus(&jid),
+                        "requesterPn": pn.as_deref().map(ids::to_cus),
                         "requestMethod": request_method.as_str(),
                         "timestamp": now_ms,
                         "_data": data,
@@ -427,7 +451,13 @@ pub fn derived(update: &GroupUpdate, now_ms: i64, is_me: impl Fn(&Jid) -> bool) 
                         "group": group,
                         "action": if by_self { "revoked" } else { "rejected" },
                         "requesterId": ids::to_cus(&jid.to_string()),
-                        "requesterPn": null,
+                        // The SDK drops the request's `phone_number`; when the
+                        // requester cancelled, it is the author's PN.
+                        "requesterPn": if by_self {
+                            update.participant_pn.as_ref().map(|j| ids::to_cus(&j.to_string()))
+                        } else {
+                            None
+                        },
                         "requestMethod": null,
                         "timestamp": now_ms,
                         "_data": data,

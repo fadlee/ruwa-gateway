@@ -1013,6 +1013,39 @@ fn golden_group_v2_update_and_join_requests() {
     }
 }
 
+/// What WhatsApp really sends for an invite-link request: an empty
+/// `<created_membership_requests>` authored by the requester, and the same
+/// author on `<revoked_membership_requests>` when they cancel.
+#[test]
+fn golden_group_join_request_from_notification_author() {
+    let by_requester = |action| {
+        let mut u = group_update(action, Some("179@lid"));
+        u.participant_pn = Some(Jid::from_str("111@s.whatsapp.net").unwrap());
+        u
+    };
+    let d = group_events(&by_requester(
+        GroupNotificationAction::created_membership_requests()
+            .request_method(Default::default())
+            .requests(vec![])
+            .build(),
+    ));
+    assert_eq!(d.events.len(), 1);
+    let (event, payload) = &d.events[0];
+    assert_eq!(*event, "group.v2.participants.join-request");
+    assert_eq!(payload["action"], "created");
+    assert_eq!(payload["requesterId"], "179@lid");
+    assert_eq!(payload["requesterPn"], "111@c.us");
+    assert_schema("GroupV2ParticipantsJoinRequestEvent", payload);
+
+    let d = group_events(&by_requester(
+        GroupNotificationAction::revoked_membership_requests()
+            .participants(vec![Jid::from_str("179@lid").unwrap()])
+            .build(),
+    ));
+    assert_eq!(d.events[0].1["action"], "revoked");
+    assert_eq!(d.events[0].1["requesterPn"], "111@c.us");
+}
+
 #[test]
 fn golden_group_v2_join_and_shapes() {
     let mut meta = GroupMetadata::new(Jid::from_str("120363000000000001@g.us").unwrap());

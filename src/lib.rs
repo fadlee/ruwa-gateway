@@ -13,4 +13,5 @@ pub mod telemetry;
 pub mod ui;
 pub mod usecase;
 pub mod wa;
+pub mod waha;
 pub mod webhook;

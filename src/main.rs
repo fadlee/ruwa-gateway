@@ -17,5 +17,9 @@ async fn main() -> anyhow::Result<()> {
             ruwa_gateway::telemetry::init(cfg.debug);
             ruwa_gateway::server::run(*cfg).await
         }
+        Command::Waha(cfg) => {
+            ruwa_gateway::telemetry::init(cfg.debug());
+            ruwa_gateway::waha::run(*cfg).await
+        }
     }
 }

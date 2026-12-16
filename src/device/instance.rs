@@ -58,7 +58,7 @@ pub struct DeviceInstance {
     pub pair: watch::Sender<Option<PairCode>>,
     /// Set while this process logs the slot out, so the resulting
     /// `LoggedOut` event is not reported as a remote logout.
-    pub(super) local_logout: AtomicBool,
+    pub(crate) local_logout: AtomicBool,
     /// Serialises login/logout/reconnect (GOWA `lockLogin`).
     pub login_lock: Mutex<()>,
     /// A group-name queue (`backfill`) is running for this device.
@@ -74,6 +74,7 @@ pub struct DeviceInstance {
     /// Processor queue for API-sent messages; set only with
     /// `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING`.
     outbox: Option<tokio::sync::mpsc::UnboundedSender<Job>>,
+    observer: Option<super::Observer>,
     me: std::sync::Weak<DeviceInstance>,
 }
 
@@ -84,6 +85,7 @@ impl DeviceInstance {
         registry: Registry,
         chats: ChatStore,
         outbox: Option<tokio::sync::mpsc::UnboundedSender<Job>>,
+        observer: Option<super::Observer>,
         me: std::sync::Weak<DeviceInstance>,
     ) -> Self {
         let jid = Some(record.jid.clone()).filter(|j| !j.is_empty());
@@ -108,8 +110,21 @@ impl DeviceInstance {
             acks: Default::default(),
             live_updates: Default::default(),
             outbox,
+            observer,
             me,
         }
+    }
+
+    /// Report to the observer, if any.
+    pub(super) fn notify(&self, what: super::Observed) {
+        if let (Some(tx), Some(device)) = (&self.observer, self.me.upgrade()) {
+            let _ = tx.send(super::Observation { device, what });
+        }
+    }
+
+    /// Whether the bot is running (pairing, connecting, or connected).
+    pub async fn is_running(&self) -> bool {
+        self.handle.lock().await.is_some()
     }
 
     pub fn id(&self) -> &str {
@@ -251,6 +266,7 @@ impl DeviceInstance {
         *self.client.write().expect("client lock") = Some(handle.client());
         *self.handle.lock().await = Some(handle);
         tracing::info!(device = %self.id, "bot started");
+        self.notify(super::Observed::Started);
         Ok(())
     }
 
@@ -270,6 +286,7 @@ impl DeviceInstance {
             tracing::warn!(device = %self.id, "store not released before timeout");
         }
         tracing::info!(device = %self.id, "bot stopped");
+        self.notify(super::Observed::Stopped);
     }
 
     /// Stop the bot and delete the session, keeping the slot (GOWA

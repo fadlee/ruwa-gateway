@@ -67,7 +67,39 @@ pub struct DeviceOptions {
     pub proxy: Option<Arc<crate::wa::proxy::Proxy>>,
     /// `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING`.
     pub include_outgoing: bool,
+    /// Create the `default` slot when the registry is empty (`ruwa rest`).
+    pub create_default: bool,
+    /// Reconnect every paired slot at startup (`ruwa rest`); other modes
+    /// start slots themselves.
+    pub restore_paired: bool,
 }
+
+/// What the device layer reports to an [`Observer`], after its own handling
+/// (state, chat storage, GOWA webhooks) is done.
+#[derive(Clone)]
+pub enum Observed {
+    /// An SDK event.
+    Event(Arc<crate::wa::sdk::prelude::Event>),
+    /// A message: received, echoed from the phone, or sent through the API
+    /// (`sent_by_api`, only with `include_outgoing`).
+    Message {
+        message: Arc<crate::events::IncomingMessage>,
+        sent_by_api: bool,
+    },
+    /// The slot's bot was started (pairing or connecting).
+    Started,
+    /// The slot's bot was stopped.
+    Stopped,
+}
+
+pub struct Observation {
+    pub device: Arc<DeviceInstance>,
+    pub what: Observed,
+}
+
+/// Receives device activity in order; used by API modes with their own
+/// event formats (`ruwa waha`).
+pub type Observer = mpsc::UnboundedSender<Observation>;
 
 pub struct DeviceManager {
     opts: DeviceOptions,
@@ -76,6 +108,7 @@ pub struct DeviceManager {
     call_logs: crate::storage::call_log::CallLogStore,
     voip: crate::usecase::voip::VoipManager,
     devices: RwLock<BTreeMap<String, Arc<DeviceInstance>>>,
+    observer: Option<Observer>,
     events: mpsc::UnboundedSender<processor::Job>,
     hub: hub::Hub,
 }
@@ -112,6 +145,7 @@ impl DeviceManager {
         opts: DeviceOptions,
         db: Db,
         webhook: Dispatcher,
+        observer: Option<Observer>,
     ) -> anyhow::Result<Arc<Self>> {
         std::fs::create_dir_all(&opts.root)?;
         std::fs::create_dir_all(&opts.qr_dir)?;
@@ -127,6 +161,7 @@ impl DeviceManager {
             call_logs: call_logs.clone(),
             voip: voip.clone(),
             devices: RwLock::new(BTreeMap::new()),
+            observer: observer.clone(),
             events: tx,
             hub: hub::Hub::default(),
         });
@@ -146,10 +181,11 @@ impl DeviceManager {
             manager.hub.clone(),
             call_logs,
             voip,
+            observer,
         ));
 
         let mut records = manager.registry.all().await?;
-        if records.is_empty() {
+        if records.is_empty() && manager.opts.create_default {
             let record =
                 DeviceRecord::new(DEFAULT_DEVICE_ID, &storage_key(DEFAULT_DEVICE_ID), now());
             manager.registry.insert(record.clone()).await?;
@@ -157,7 +193,8 @@ impl DeviceManager {
         }
         for record in records {
             let instance = manager.attach(&record).await;
-            if instance.has_session()
+            if manager.opts.restore_paired
+                && instance.has_session()
                 && let Err(error) = instance.start(&manager, None).await
             {
                 tracing::error!(device = %record.device_id, %error, "failed to restore session");
@@ -176,6 +213,7 @@ impl DeviceManager {
                 self.registry.clone(),
                 self.chats.clone(),
                 outbox,
+                self.observer.clone(),
                 me.clone(),
             )
         });

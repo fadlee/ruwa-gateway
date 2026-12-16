@@ -20,6 +20,8 @@ pub struct Cli {
 pub enum Command {
     /// Run the REST API server.
     Rest(Box<Config>),
+    /// Run the WAHA-compatible API server.
+    Waha(Box<crate::waha::config::WahaConfig>),
     /// Print the version.
     Version,
 }
@@ -521,7 +523,7 @@ mod tests {
         full.extend_from_slice(args);
         match Cli::try_parse_from(full).unwrap().command {
             Command::Rest(c) => *c,
-            Command::Version => unreachable!(),
+            Command::Waha(_) | Command::Version => unreachable!(),
         }
     }
 

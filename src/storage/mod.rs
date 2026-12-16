@@ -8,6 +8,7 @@ pub mod call_log;
 pub mod chat;
 pub mod registry;
 pub mod schedule;
+pub mod waha_session;
 
 use std::sync::{Arc, Mutex};
 

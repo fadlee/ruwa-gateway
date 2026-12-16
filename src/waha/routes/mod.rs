@@ -1,0 +1,80 @@
+//! WAHA HTTP routes (`docs/upstream/waha/openapi.json`).
+
+pub mod chatting;
+pub mod files;
+pub mod pairing;
+pub mod sessions;
+
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    extract::{FromRequest, Request, rejection::JsonRejection},
+    middleware,
+    response::IntoResponse,
+    routing::get,
+};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use super::{
+    auth::{Auth, require_key},
+    error::WahaError,
+    session::Waha,
+};
+
+pub type St = axum::extract::State<Arc<Waha>>;
+
+/// JSON body with WAHA's 400 on malformed input.
+pub struct Body<T>(pub T);
+
+impl<S, T> FromRequest<S> for Body<T>
+where
+    T: DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = WahaError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(v)) => Ok(Self(v)),
+            Err(JsonRejection::MissingJsonContentType(_)) => Err(WahaError::bad_request(
+                "Content-Type must be application/json",
+            )),
+            Err(e) => Err(WahaError::bad_request(e.body_text())),
+        }
+    }
+}
+
+pub fn router(waha: Arc<Waha>, auth: Auth) -> Router {
+    Router::new()
+        .route("/ping", get(ping))
+        .route("/health", get(health))
+        .route("/api/version", get(version))
+        .route("/api/server/version", get(version))
+        .merge(sessions::routes())
+        .merge(pairing::routes())
+        .merge(chatting::routes())
+        .merge(files::routes())
+        .fallback(not_found)
+        .layer(middleware::from_fn_with_state(Arc::new(auth), require_key))
+        .layer(tower_http::trace::TraceLayer::new_for_http())
+        .with_state(waha)
+}
+
+async fn ping() -> Json<Value> {
+    Json(json!({"message": "pong"}))
+}
+
+/// `@nestjs/terminus` shape; ruwa has no external dependencies to check.
+async fn health() -> Json<Value> {
+    Json(json!({"status": "ok", "info": {}, "error": {}, "details": {}}))
+}
+
+async fn version() -> Json<Value> {
+    Json(super::environment())
+}
+
+async fn not_found(req: Request) -> impl IntoResponse {
+    WahaError::not_found(format!("Cannot {} {}", req.method(), req.uri().path()))
+}

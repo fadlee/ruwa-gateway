@@ -34,14 +34,18 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub async fn start(opts: EngineOptions, webhook: Dispatcher) -> anyhow::Result<Self> {
+    pub async fn start(
+        opts: EngineOptions,
+        webhook: Dispatcher,
+        observer: Option<crate::device::Observer>,
+    ) -> anyhow::Result<Self> {
         crate::events::set_app_timezone(opts.timezone);
         if let Some(proxy) = &opts.devices.proxy {
             tracing::info!(proxy = %proxy.url(), "applied outbound proxy");
         }
         let db = Db::open(&opts.db_uri)?;
         let presence = opts.devices.presence.clone();
-        let devices = DeviceManager::bootstrap(opts.devices, db.clone(), webhook).await?;
+        let devices = DeviceManager::bootstrap(opts.devices, db.clone(), webhook, observer).await?;
         crate::device::presence::start_pulse(devices.clone(), presence);
         Ok(Self { db, devices })
     }
@@ -110,9 +114,12 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
                 },
                 proxy,
                 include_outgoing: cfg.webhook_include_outgoing,
+                create_default: true,
+                restore_paired: true,
             },
         },
         webhook,
+        None,
     )
     .await?;
     let devices = engine.devices.clone();

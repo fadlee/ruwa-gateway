@@ -117,13 +117,25 @@ pub(super) async fn run(
     hub: Hub,
     call_logs: crate::storage::call_log::CallLogStore,
     voip: crate::usecase::voip::VoipManager,
+    observer: Option<super::Observer>,
 ) {
     while let Some(Job { device, kind }) = rx.recv().await {
         match kind {
             JobKind::Event(event) => {
-                handle(&device, &event, &webhook, &media, &hub, &call_logs, &voip).await
+                handle(&device, &event, &webhook, &media, &hub, &call_logs, &voip).await;
+                if observer.is_some() {
+                    device.notify(super::Observed::Event(event));
+                }
             }
-            JobKind::Sent(m) => sent_message(&device, &m, &webhook, &media).await,
+            JobKind::Sent(m) => {
+                if webhook.enabled() {
+                    sent_message(&device, &m, &webhook, &media).await;
+                }
+                device.notify(super::Observed::Message {
+                    message: Arc::from(m),
+                    sent_by_api: true,
+                });
+            }
         }
     }
 }
@@ -300,10 +312,17 @@ async fn handle(
                 }
                 auto_mark_read(&client, media, &m).await;
                 auto_reply(device, &client, media, &m).await;
-                let (name, payload) = events::message_payload(&resolver, &m).await;
-                let mut env = events::envelope(name, &device.jid().unwrap_or_default(), payload);
-                add_session_id(device, &mut env);
-                webhook.send(name, env, &device.webhook());
+                if webhook.enabled() {
+                    let (name, payload) = events::message_payload(&resolver, &m).await;
+                    let mut env =
+                        events::envelope(name, &device.jid().unwrap_or_default(), payload);
+                    add_session_id(device, &mut env);
+                    webhook.send(name, env, &device.webhook());
+                }
+                device.notify(super::Observed::Message {
+                    message: Arc::new(m),
+                    sent_by_api: false,
+                });
             }
         }
         Event::Receipt(r) => {

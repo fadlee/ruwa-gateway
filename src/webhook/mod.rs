@@ -103,6 +103,8 @@ pub struct Dispatcher {
     config: WebhookConfig,
     http: reqwest::Client,
     http_insecure: reqwest::Client,
+    /// Drops every event, device webhooks included (`ruwa waha`).
+    disabled: bool,
 }
 
 impl Dispatcher {
@@ -125,7 +127,23 @@ impl Dispatcher {
             config,
             http: build(false)?,
             http_insecure: build(true)?,
+            disabled: false,
         })
+    }
+
+    /// A dispatcher that never delivers, for API modes with their own
+    /// webhooks: GOWA per-device webhooks stored by `ruwa rest` stay silent.
+    pub fn disabled() -> anyhow::Result<Self> {
+        Ok(Self {
+            disabled: true,
+            ..Self::new(WebhookConfig::default())?
+        })
+    }
+
+    /// Whether events can be delivered at all; callers skip building
+    /// envelopes when not.
+    pub fn enabled(&self) -> bool {
+        !self.disabled
     }
 
     /// GOWA `forwardPayloadWithWebhookConfig`: a device override applies only
@@ -221,6 +239,9 @@ impl Dispatcher {
     /// Filter, sign, and deliver `envelope` in the background.
     /// `envelope` must already carry `event`, `device_id`, `payload`.
     pub fn send(&self, event: &str, envelope: Map<String, Value>, device: &DeviceWebhook) {
+        if self.disabled {
+            return;
+        }
         let legs = self.legs(event, &envelope, device);
         if legs.is_empty() {
             tracing::debug!(event, "webhook skipped by filter");

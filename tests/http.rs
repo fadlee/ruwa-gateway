@@ -57,9 +57,12 @@ async fn harness_with(creds: Vec<Credential>, base: &str, slots: &[&str]) -> Har
             presence: Default::default(),
             proxy: None,
             include_outgoing: false,
+            create_default: true,
+            restore_paired: true,
         },
         db.clone(),
         Dispatcher::new(WebhookConfig::default()).unwrap(),
+        None,
     )
     .await
     .unwrap();
@@ -2166,9 +2169,12 @@ async fn v10_voip_routes_gated_by_config_and_status() {
             presence: Default::default(),
             proxy: None,
             include_outgoing: false,
+            create_default: true,
+            restore_paired: true,
         },
         db.clone(),
         ruwa_gateway::webhook::Dispatcher::new(Default::default()).unwrap(),
+        None,
     )
     .await
     .unwrap();

@@ -10,16 +10,17 @@
   - **Kontrak v10.0–v10.1**: unified `device_id` (REST, WS `/ws?device_id=...`, webhook `device_id` + `device_jid`, hapus `session_id` dan legacy `/app/*` per-device), `POST /devices/{id}/login/code` via JSON body, `409 DEVICE_NOT_READY`, `GET /app/info` (`login_code_body`, `device_proxy`, `statics_require_auth`, `voip`), proxy per-device (`GET/PUT /devices/{id}/proxy`, `POST /devices/{id}/proxy/check`), `APP_STATICS_REQUIRE_AUTH`, pagination standar `{data, pagination}` dengan validasi ketat, schema `snake_case` (`/group/info`, `/user/my/groups`, `/user/info`), webhook v10 (`X-Webhook-*`, `WHATSAPP_WEBHOOK_MAX_ATTEMPTS|RETRY_DELAY|TIMEOUT|HEADERS`, per-device `webhook_headers` + masking `*_set`, `mentions_everyone`, `group_mentions`, `device.paired|connected|disconnected`, `call.accept|reject|terminate`), endpoint baru (`POST /chat/{jid}/read`, `POST /message/{id}/pin|unpin`, `POST /user/block|unblock`, `GET /user/my/blocklist`, `GET /call/logs`, `GET /metrics` Prometheus), dan `Idempotency-Key`.
   - **Voice Calls / VoIP (`v10.2.0`)**: diimplementasikan native di atas `whatsapp-rust` (`voip-mlow` + `voip-relay-native`, pure Rust tanpa binary eksternal): `WHATSAPP_VOIP_ENABLED`, `POST /call/start|answer|hangup|media`, `GET /call/status|recording`, dan live audio WebSocket `GET /call/audio` (16 kHz mono s16le 60 ms PCM, playback WAV/MP3 via `ffmpeg`, recording WAV di memori TTL 10 menit).
   - Yang masih di luar scope v1: Chatwoot, MCP OAuth, Passkey, `/send/interactive`, `/newsletter/directory|message-updates`.
-- **Mode WAHA (`ruwa waha`)**: baru tahap persiapan. Kontrak WAHA `2026.11.1` sudah di-snapshot ke `docs/upstream/waha/`, dan `server.rs` dipecah jadi `EngineOptions` + `Engine::start/serve` (dipakai bersama `rest` dan `waha`). Belum ada endpoint WAHA.
+- **Mode WAHA (`ruwa waha`)**: tahap 1 selesai (kode di `src/waha/`, kontrak `docs/upstream/waha/` WAHA `2026.11.1`): auth `X-Api-Key`, `/api/sessions/*` (+ deprecated `start|stop|logout`), `/api/{session}/auth/qr|request-code`, `sendText` (POST/GET), `sendImage|File|Voice|Video|Location|ContactVcard|Poll`, `sendSeen`, `start|stopTyping`, `PUT /api/reaction`, `contacts/check-exists` + `checkNumberStatus`, `/ping`, `/health`, `/api/version`, `/api/server/version`, `/api/files/*`; webhook `session.status`, `message`, `message.any`, `message.ack(.group)`, `message.reaction`, `message.revoked`, `message.edited` (global `WHATSAPP_HOOK_*` + `config.webhooks` per sesi, HMAC sha512, retry). Smoke test lokal: STARTING → SCAN_QR_CODE, QR PNG/base64/raw, stop, webhook `session.status` terkirim. Belum diuji dengan akun yang benar-benar login.
 - **whatsapp-rust rev**: `a2648edf084c621bc020c82c310bdad65dd1fb65` (`v0.8.0` + `voip-mlow` + `voip-relay-native`)
 - **GOWA acuan**: `v10.2.0` (`dda4ef2c69873e674444544c77573e9e5b25eaf4`, snapshot di `docs/upstream/`)
 
 ## Langkah berikutnya
 
-1. Mode WAHA tahap 1 (lihat PLAN "Mode WAHA"): abstraksi sink event di `device/processor` (GOWA `Dispatcher` vs formatter WAHA), `Command::Waha` + `WahaConfig` (nama env WAHA), modul `src/waha/` (auth `X-Api-Key`, konversi `@c.us`/serialized message id, `/api/sessions/*`, `/api/{session}/auth/*`, `send*` inti, webhook `message`/`message.any`/`message.ack`/`session.status`/`message.reaction`/`message.revoked`/`message.edited`).
-2. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
-3. Env GOWA tersisa: `WHATSAPP_FULL_HISTORY_*` (cek dulu dukungan SDK), `APP_TRUSTED_ORIGINS`.
-4. Rilis stabil: naikkan `version` ke `0.1.0` lalu push tag `v0.1.0`.
+1. Uji manual `ruwa waha` dengan akun nyata: pairing QR + kode, kirim/terima teks & media (unduh media ke `/api/files`), ack, reaction, revoke/edit, pindah `rest` ↔ `waha` tanpa scan ulang. Uji juga `ruwa rest` login setelah fix fitur `ring` (lihat Log).
+2. Mode WAHA tahap 2 (PLAN): chats/messages, contacts, groups, presence, profile + event `group.v2.*`, `presence.update`, `poll.vote`, `call.*`.
+3. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
+4. Env GOWA tersisa: `WHATSAPP_FULL_HISTORY_*` (cek dulu dukungan SDK), `APP_TRUSTED_ORIGINS`.
+5. Rilis stabil: naikkan `version` ke `0.1.0` lalu push tag `v0.1.0`.
 
 ## Keputusan yang sudah diambil
 
@@ -27,8 +28,12 @@
 |---|---|---|
 | 2026-12-16 | API WAHA dipilih lewat subcommand: `ruwa rest` (GOWA) **atau** `ruwa waha`; hanya satu mode aktif per proses, tidak pernah dua-duanya | auth, `/health`, webhook, dan env tiap mode berbeda; memisah mode menghindari campur aduk dan aturan "GOWA compatibility wins" tetap utuh di `rest` |
 | 2026-12-16 | `ruwa waha` membaca nama env asli WAHA (`WHATSAPP_API_KEY`, `WHATSAPP_API_PORT`, `WHATSAPP_HOOK_*`, `WHATSAPP_PROXY_SERVER*`, …); opsi engine tanpa padanan WAHA tetap memakai nama GOWA/ruwa. Opsi bersama lewat struct internal `server::EngineOptions`, bukan struct clap yang di-flatten | `.env` WAHA bisa dipakai langsung; nama env per mode berbeda sehingga atribut `env` clap tidak bisa dibagi |
-| 2026-12-16 | Kedua mode memakai storage yang sama (`storages/devices/<id>/`, `storages/ruwa.db`); `device_id` GOWA = `session` WAHA, sehingga pindah mode tidak perlu scan ulang. Config khusus WAHA per session (`config.webhooks`, `metadata`, …) disimpan terpisah dan diabaikan mode `rest`; status `STOPPED` WAHA = flag auto-start di registry dengan default perilaku GOWA | sesi tetap login lintas mode; satu proses per storage sehingga tak ada bentrok buka DB sesi. Sesi dari server GOWA/WAHA asli tetap tidak bisa diimpor |
-| 2026-12-16 | Acuan pemetaan event/pesan WAHA = engine **GOWS** (berbasis whatsmeow); respons/webhook melaporkan `engine: "GOWS"`; `_data` tidak ditiru | GOWS paling dekat dengan semantik whatsapp-rust; `_data` adalah dump mentah engine |
+| 2026-12-16 | Kedua mode memakai storage yang sama (`storages/devices/<id>/`, `storages/ruwa.db`); `device_id` GOWA = `session` WAHA, sehingga pindah mode tidak perlu scan ulang. Config khusus WAHA per session (`config.webhooks`, `metadata`, …) disimpan terpisah (tabel `waha_sessions`) dan diabaikan mode `rest` | sesi tetap login lintas mode; satu proses per storage sehingga tak ada bentrok buka DB sesi. Sesi dari server GOWA/WAHA asli tetap tidak bisa diimpor |
+| 2026-12-16 | Acuan pemetaan event/pesan WAHA = engine **GOWS** (berbasis whatsmeow); respons/webhook melaporkan `engine: "GOWS"`; `_data` hanya best-effort (`Info` ala whatsmeow + `Message` proto camelCase), tidak dijamin sama dengan GOWS | GOWS paling dekat dengan semantik whatsapp-rust; banyak flow (mis. n8n) membaca `_data.Info.PushName` |
+| 2026-12-16 | Device layer melapor ke mode lain lewat `device::Observer` (channel `Observation`: event SDK, pesan masuk/terkirim, `Started`/`Stopped`); di `ruwa waha` webhook GOWA dimatikan (`Dispatcher::disabled()`), `include_outgoing` selalu aktif (pesan dari API → `message.any` `source: "api"`), dan `create_default`/`restore_paired` mati | mode WAHA memformat event sendiri tanpa menyentuh jalur GOWA; `ruwa rest` tetap `observer = None` |
+| 2026-12-16 | Auto-start sesi WAHA saat boot: `waha_sessions.autostart` (di-set `true` oleh start, `false` oleh stop); `NULL` (belum pernah dikelola mode WAHA) → start bila sudah login; plus `WHATSAPP_RESTART_ALL_SESSIONS` dan `WHATSAPP_START_SESSION` (dibuat bila belum ada) | meniru WAHA "restart sesi yang tadinya jalan" dan sesi dari mode `rest` langsung jalan setelah pindah mode |
+| 2026-12-16 | `WHATSAPP_FILES_FOLDER` default `storages/files` (WAHA: `/tmp/whatsapp-files`); file di `{folder}/{storage_key(session)}/{messageId}.{ext}`, dilayani `GET /api/files/{session}/{file}` (butuh API key), dihapus setelah `WHATSAPP_FILES_LIFETIME` (default 180 s, `0` = simpan) | semua state ruwa di bawah `storages/`; path sesi aman dari traversal |
+| 2026-12-16 | Fitur `ring` whatsapp-rust diaktifkan di `Cargo.toml` | dengan `default-features = false` tanpa `ring`, transport SDK gagal `No rustls crypto provider configured` — WebSocket WhatsApp tidak pernah tersambung (berlaku juga untuk `ruwa rest`) |
 | 2026-12-14 | VoIP (`v10.2.0`) memakai `whatsapp-rust` native (`voip-mlow` + `voip-relay-native`, pure Rust) tanpa `voip-libopus` / binary eksternal `gowa-voip` | Menjaga build statis `musl` (amd64/arm64) bebas dependency C `libopus`, dan 100% open-source di dalam binary `ruwa-gateway`; `WHATSAPP_VOIP_PLUGIN_PATH` tetap diterima sebagai no-op untuk kompatibilitas `.env` |
 | 2026-12-14 | Kontrak REST, WS, dan Webhook dimigrasikan penuh ke GOWA `v10.2.0` (tanpa alias `/app/*` lama, `409 DEVICE_NOT_READY`, `{data, pagination}`, `device_id` + `device_jid`, hapus `session_id`) | Selaras dengan `gowa-ui v1.16.0` dan rilis GOWA v10 sebelum tag stabil `0.1.0` |
 | 2026-11-24 | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS=true` meneruskan receipt `delivery` dari semua device kontak (default: hanya device 0; `read`/`played` selalu lolos) | sama dengan GOWA `shouldForwardReceipt` |
@@ -92,6 +97,8 @@
 | 2026-11-23 | Foto grup: validasi (tipe/ukuran ≤10MB/format) → 400 `INVALID_IMAGE_FORMAT`; diproses crop persegi tengah, ≤640px, JPEG q80; tanpa file `photo` = hapus foto | GOWA `ValidateGroupPhotoFormat` + `ProcessGroupPhoto` |
 
 ## Catatan / jebakan
+
+- **Mode WAHA** (`src/waha/`): status sesi dari observer (`Started`→STARTING, QR→SCAN_QR_CODE, `Connected`→WORKING, `Disconnected`→STARTING, `LoggedOut`/`TemporaryBan`/`StreamReplaced`/`ClientOutdated`/`ConnectFailure`/QR habis→FAILED dengan `data.reason`; `Stopped`→STOPPED kecuali sedang FAILED). Endpoint kirim menunggu WORKING sampai 10 s lalu 422 seperti WAHA. `GET /api/sessions` tanpa `all` hanya sesi yang berjalan. Belum didukung: `linkPreview` (teks dikirim tanpa preview), `asNote` video, `id` kustom di `sendText`, passkey, `config.client.deviceName` per sesi (pakai `WAHA_CLIENT_DEVICE_NAME` global), `config.noweb|gows|webjs`, dedup ack (`DistinctAck`). `sendText` memakai usecase GOWA, jadi timer pesan sementara chat ikut terpasang. Validator skema mini di `src/waha/contract_tests.rs`: spec WAHA menandai beberapa enum string sebagai `type: object`, jadi `enum` diperlakukan lebih dulu.
 
 - `WHATSAPP_PROXY` (`src/wa/proxy.rs`): skema `socks5`/`socks5h`/`http`/`https`, port default 1080/80/443, `user:pass@` di-percent-decode
   (SOCKS5 maks 255 byte). Log & `Debug` hanya menampilkan `skema://***@host:port`. Yang lewat proxy: WebSocket WhatsApp +
@@ -180,6 +187,15 @@
   - zapfast (pola multi-akun): `~/.opensrc/repos/github.com/crmne/zapfast/main`
 
 ## Log
+
+### 2026-12-16 — Mode WAHA tahap 1 (`ruwa waha`)
+- `Command::Waha` + `WahaConfig` (env WAHA, `PORT` menang atas `WHATSAPP_API_PORT`, kunci lemah → kunci acak yang di-log, `WAHA_NO_API_KEY`, `sha512:` key).
+- Device layer: `Observer`/`Observation`, `DeviceOptions.create_default|restore_paired`, `Dispatcher::disabled()`; `ruwa rest` tetap sama (observer `None`). Migrasi `waha_sessions` (config JSON + `autostart`).
+- `src/waha/`: `ids` (`@c.us`, serialized message id GOWS), `error` (bentuk NestJS + 422 sesi), `auth`, `webhook` (envelope `evt_<ulid>`, wildcard `*`/`message.*`, HMAC sha512, retry linear/exponential/constant, custom header), `session` (CRUD, start/stop/restart/logout, status + riwayat 3 terakhir), `message` (`WAMessage`, unduh media), `events`, `routes/*`.
+- Contract test: semua rute ada di `openapi.json`; respons `SessionDTO`/`SessionInfo`/`WAHAEnvironment` dan golden webhook tiap event divalidasi ke skema spec.
+- Fix: fitur `ring` whatsapp-rust (sebelumnya koneksi WhatsApp gagal di kedua mode). Dev-dep `tokio` `test-util` untuk test waktu terjeda.
+- Smoke test lokal: sesi → STARTING → SCAN_QR_CODE, QR PNG/base64/raw, stop, webhook `session.status` (metadata, HMAC, custom header) diterima listener. fmt, clippy bersih; 302 test lolos.
+
 
 ### 2026-12-16 — Persiapan mode WAHA (`ruwa waha`)
 - Kajian WAHA (`devlikeapro/waha` `2026.11.1`): sekitar 25 controller, 176 path, 31 event webhook; bisa diadaptasi di atas `usecase/` yang sudah ada.

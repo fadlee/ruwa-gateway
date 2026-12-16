@@ -402,6 +402,14 @@ fn on_message(
     let source = source_of(&m, sent_by_api);
     let me = Me::of(session);
     for (event, payload) in derived_events(&m, source, &me) {
+        if event == "group.v2.participants.tag" {
+            session.tags.record(
+                payload["group"]["id"].as_str().unwrap_or_default(),
+                payload["participant"]["id"].as_str().unwrap_or_default(),
+                payload["tag"].as_str().map(str::to_owned),
+                payload["timestamp"].as_i64().unwrap_or_default(),
+            );
+        }
         waha.emit(session, event, payload);
     }
     let has_vote = msgx::unwrap(&m.message)

@@ -1060,6 +1060,25 @@ fn golden_group_v2_join_and_shapes() {
         groups::participant_tag(&meta, "179@lid"),
         json!({"id": "179@lid", "tag": null, "timestamp": null})
     );
+    // Tags seen in messages win over metadata, by any address.
+    let tags = groups::Tags::default();
+    tags.record(
+        "120363000000000001@g.us",
+        "179@lid",
+        Some("Ketua".into()),
+        5,
+    );
+    assert_eq!(
+        tags.one(&meta, "111@c.us"),
+        json!({"id": "179@lid", "tag": "Ketua", "timestamp": 5})
+    );
+    assert_eq!(
+        Value::Array(tags.merged(&meta)),
+        json!([{"id": "179@lid", "tag": "Ketua", "timestamp": 5}])
+    );
+    tags.record("120363000000000001@g.us", "179@lid", None, 6);
+    assert!(tags.merged(&meta).is_empty());
+    assert_eq!(tags.one(&meta, "179@lid")["tag"], Value::Null);
 }
 
 #[test]

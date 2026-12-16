@@ -791,18 +791,18 @@ async fn participants_v2(State(waha): St, Path((name, id)): Path<(String, String
 }
 
 async fn tags(State(waha): St, Path((name, id)): Path<(String, String)>) -> Setting {
-    let (_, client) = client_of(&waha, &name).await?;
+    let (session, client) = client_of(&waha, &name).await?;
     let meta = metadata(&client, &id).await?;
-    Ok(Json(Value::Array(groups::participant_tags(&meta))))
+    Ok(Json(Value::Array(session.tags.merged(&meta))))
 }
 
 async fn tag(
     State(waha): St,
     Path((name, id, participant)): Path<(String, String, String)>,
 ) -> Setting {
-    let (_, client) = client_of(&waha, &name).await?;
+    let (session, client) = client_of(&waha, &name).await?;
     let meta = metadata(&client, &id).await?;
-    Ok(Json(groups::participant_tag(&meta, &participant)))
+    Ok(Json(session.tags.one(&meta, &participant)))
 }
 
 /// Our own tag: GOWS asks by our LID, else our phone number.
@@ -817,7 +817,7 @@ async fn my_tag(State(waha): St, Path((name, id)): Path<(String, String)>) -> Se
         .unwrap_or_default()
         .to_owned();
     let meta = metadata(&client, &id).await?;
-    Ok(Json(groups::participant_tag(&meta, &mine)))
+    Ok(Json(session.tags.one(&meta, &mine)))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -831,12 +831,21 @@ async fn set_my_tag(
     Path((name, id)): Path<(String, String)>,
     Body(req): Body<TagRequest>,
 ) -> Setting {
-    let (_, client) = client_of(&waha, &name).await?;
+    let (session, client) = client_of(&waha, &name).await?;
+    let tag = req.tag.unwrap_or_default();
     client
         .groups()
-        .update_member_label(group(&id)?, req.tag.unwrap_or_default())
+        .update_member_label(group(&id)?, tag.clone())
         .await
         .map_err(WahaError::internal)?;
+    // Our own tag message is not echoed back: remember it here.
+    let me = session.me().unwrap_or_default();
+    if let Some(mine) = me["lid"].as_str().or(me["id"].as_str()) {
+        let tag = Some(tag).filter(|t| !t.is_empty());
+        session
+            .tags
+            .record(&ids::to_jid(&id), mine, tag, chrono::Utc::now().timestamp());
+    }
     Ok(Json(json!(true)))
 }
 

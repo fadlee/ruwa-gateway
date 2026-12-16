@@ -157,6 +157,86 @@ pub fn participant_tags(meta: &GroupMetadata) -> Vec<Value> {
         .collect()
 }
 
+/// Member tags seen by a session. Tags travel as group protocol messages,
+/// so the server's group metadata may not carry them (GOWS keeps its own
+/// store too). Keyed by group, then participant (`@c.us`/`@lid`).
+#[derive(Debug, Default)]
+pub struct Tags {
+    inner: std::sync::Mutex<std::collections::HashMap<String, GroupTags>>,
+}
+
+/// Participant → (tag, timestamp); `None` tag = removed.
+type GroupTags = std::collections::BTreeMap<String, (Option<String>, i64)>;
+
+impl Tags {
+    pub fn record(&self, group: &str, participant: &str, tag: Option<String>, timestamp: i64) {
+        self.inner
+            .lock()
+            .expect("tags")
+            .entry(ids::to_cus(group))
+            .or_default()
+            .insert(ids::to_cus(participant), (tag, timestamp));
+    }
+
+    fn of(&self, group: &str) -> GroupTags {
+        self.inner
+            .lock()
+            .expect("tags")
+            .get(&ids::to_cus(group))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Metadata tags, overridden by the ones seen in messages.
+    pub fn merged(&self, meta: &GroupMetadata) -> Vec<Value> {
+        let mut out: std::collections::BTreeMap<String, Value> = participant_tags(meta)
+            .into_iter()
+            .filter_map(|t| Some((t["id"].as_str()?.to_owned(), t)))
+            .collect();
+        for (id, (tag, ts)) in self.of(&meta.id.to_string()) {
+            match tag {
+                Some(tag) => {
+                    out.insert(id.clone(), json!({"id": id, "tag": tag, "timestamp": ts}));
+                }
+                None => {
+                    out.remove(&id);
+                }
+            }
+        }
+        out.into_values().collect()
+    }
+
+    /// One participant's tag, checking every address the group knows.
+    pub fn one(&self, meta: &GroupMetadata, participant: &str) -> Value {
+        let wanted = ids::to_cus(participant);
+        let mut aliases = vec![wanted.clone()];
+        if let Some(p) = meta.participants.iter().find(|p| {
+            [Some(&p.jid), p.phone_number.as_ref(), p.lid.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|j| ids::to_cus(&j.to_string()) == wanted)
+        }) {
+            aliases.extend(
+                [Some(&p.jid), p.phone_number.as_ref(), p.lid.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .map(|j| ids::to_cus(&j.to_string())),
+            );
+        }
+        let seen = self.of(&meta.id.to_string());
+        if let Some((id, (tag, ts))) = aliases
+            .iter()
+            .find_map(|a| seen.get(a).map(|v| (a.clone(), v.clone())))
+        {
+            return match tag {
+                Some(tag) => json!({"id": id, "tag": tag, "timestamp": ts}),
+                None => json!({"id": wanted, "tag": null, "timestamp": null}),
+            };
+        }
+        participant_tag(meta, participant)
+    }
+}
+
 /// One participant's tag (GOWS answers `tag: null` when it has none).
 pub fn participant_tag(meta: &GroupMetadata, participant: &str) -> Value {
     let wanted = ids::to_cus(participant);

@@ -11,13 +11,13 @@
   - **Voice Calls / VoIP (`v10.2.0`)**: diimplementasikan native di atas `whatsapp-rust` (`voip-mlow` + `voip-relay-native`, pure Rust tanpa binary eksternal): `WHATSAPP_VOIP_ENABLED`, `POST /call/start|answer|hangup|media`, `GET /call/status|recording`, dan live audio WebSocket `GET /call/audio` (16 kHz mono s16le 60 ms PCM, playback WAV/MP3 via `ffmpeg`, recording WAV di memori TTL 10 menit).
   - Yang masih di luar scope v1: Chatwoot, MCP OAuth, Passkey, `/send/interactive`, `/newsletter/directory|message-updates`.
 - **Mode WAHA (`ruwa waha`)**: tahap 1 selesai (kode di `src/waha/`, kontrak `docs/upstream/waha/` WAHA `2026.11.1`): auth `X-Api-Key`, `/api/sessions/*` (+ deprecated `start|stop|logout`), `/api/{session}/auth/qr|request-code`, `sendText` (POST/GET), `sendImage|File|Voice|Video|Location|ContactVcard|Poll`, `sendSeen`, `start|stopTyping`, `PUT /api/reaction`, `contacts/check-exists` + `checkNumberStatus`, `/ping`, `/health`, `/api/version`, `/api/server/version`, `/api/files/*`; webhook `session.status`, `message`, `message.any`, `message.ack(.group)`, `message.reaction`, `message.revoked`, `message.edited` (global `WHATSAPP_HOOK_*` + `config.webhooks` per sesi, HMAC sha512, retry). Smoke test lokal: STARTING → SCAN_QR_CODE, QR PNG/base64/raw, stop, webhook `session.status` terkirim. Belum diuji dengan akun yang benar-benar login.
-  - **Tahap 2 selesai di sisi kode** (belum diuji akun nyata): profile (`/api/{session}/profile*`), presence (`POST|GET /api/{session}/presence*`, subscribe), `calls/reject`, contacts (`/api/contacts/*`, `PUT /api/{session}/contacts/{id}`), chatting tambahan (`sendSticker`, `send/link-custom-preview`, `forwardMessage`, `PUT /api/star`, `reply`, `new-message-id`, `sendPollVote`), chats (16 endpoint `/api/{session}/chats*` + deprecated `GET /api/messages`), groups (39 endpoint `/api/{session}/groups*`); event `presence.update`, `call.received|accepted|rejected`, `poll.vote(.failed)`, `group.v2.join|leave|update|participants|participants.join-request|participants.tag`.
+  - **Tahap 2 selesai** (sebagian besar sudah diuji akun nyata, lihat Log): profile (`/api/{session}/profile*`), presence (`POST|GET /api/{session}/presence*`, subscribe), `calls/reject`, contacts (`/api/contacts/*`, `PUT /api/{session}/contacts/{id}`), chatting tambahan (`sendSticker`, `send/link-custom-preview`, `forwardMessage`, `PUT /api/star`, `reply`, `new-message-id`, `sendPollVote`), chats (16 endpoint `/api/{session}/chats*` + deprecated `GET /api/messages`), groups (39 endpoint `/api/{session}/groups*`); event `presence.update`, `call.received|accepted|rejected`, `poll.vote(.failed)`, `group.v2.join|leave|update|participants|participants.join-request|participants.tag`.
 - **whatsapp-rust rev**: `a2648edf084c621bc020c82c310bdad65dd1fb65` (`v0.8.0` + `voip-mlow` + `voip-relay-native`)
 - **GOWA acuan**: `v10.2.0` (`dda4ef2c69873e674444544c77573e9e5b25eaf4`, snapshot di `docs/upstream/`)
 
 ## Langkah berikutnya
 
-1. Uji akun nyata mode WAHA tahap 2: chats/messages (riwayat, `ack`, unduh media riwayat), `sendPollVote` + `poll.vote` (DM & grup), presence/typing, panggilan masuk, grup (buat/ubah/peserta/undangan) dan event `group.v2.*`.
+1. Sisa uji akun nyata tahap 2 (opsional): buat grup, add/remove peserta, join/leave via link, join-request approve/reject, unduh media riwayat, archive/pin.
 2. Mode WAHA tahap 3 (PLAN): labels, channels, status, lids, events.
 3. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
 4. Env GOWA tersisa: `WHATSAPP_FULL_HISTORY_*` (cek dulu dukungan SDK), `APP_TRUSTED_ORIGINS`.
@@ -184,6 +184,7 @@
   - Env GOWA yang belum didukung (di luar Chatwoot/MCP/Postgres): `APP_TRUSTED_ORIGINS`,
     `WHATSAPP_FULL_HISTORY_SYNC|DAYS|SIZE_MB`, `WHATSAPP_CHAT_STORAGE`, batas ukuran via env (`WHATSAPP_SETTING_MAX_*`; konstanta default GOWA dipakai).
 - **WAHA tahap 2**: riwayat (`chats/*/messages`, `overview`, `GET /api/messages`) dibaca dari storage chat GOWA (tak ada proto penuh): `body` = konten tersimpan, `location|vCards` null, `replyTo` hanya id + author, `source` selalu `app`; `ack` pesan sendiri = receipt terakhir yang sempat terlihat (cache per sesi 7 hari) selain itu `SERVER`, pesan masuk `DEVICE`; `filter.ack` disaring di memori; urutan `asc` membaca semua baris lalu membalik. Chat `@lid` juga dicari di kunci PN. `poll.vote` di DM: `vote.to` null seperti GOWS (melanggar skema `PollVote`). Suara hanya bisa dibuka untuk poll yang terlihat setelah fitur ini aktif (secret tersimpan); sisanya `poll.vote.failed`. `invite-code` mengembalikan string polos (text/html) seperti NestJS. `GET groups` memakai `list_participating` + `fetch_metadata_batch` (grup terpotong → `GroupInfo` minimal). Presence cache TTL 1 jam, foto profil 24 jam.
+- **WAHA presence**: seperti WAHA/GOWS, event typing/online hanya datang setelah sesi online (`POST /api/{session}/presence {"presence":"online"}`) dan berlangganan (`/presence/{chatId}/subscribe`); saat terhubung presence sendiri diset unavailable (default GOWA). Tag anggota grup (`participants/v2/tags*`) tidak ada di metadata server: disimpan per sesi di memori dari event `group.v2.participants.tag` dan `PUT tags/my` (hilang saat restart). `poll.vote` untuk suara yang kita kirim lewat API tidak muncul (tidak di-echo, sama dengan GOWS).
 - Header signature webhook GOWA: `X-Hub-Signature-256: sha256=<hex>`; body JSON key tersortir (Go map).
 - Event `message` tidak punya `timestamp` top-level; `message.ack` dan `device.*` punya.
 - Fitur `legacy-session-interop` di whatsapp-rust kandidat untuk migrasi sesi whatsmeow (Fase 5 spike).
@@ -193,6 +194,10 @@
   - zapfast (pola multi-akun): `~/.opensrc/repos/github.com/crmne/zapfast/main`
 
 ## Log
+
+### 2026-12-16 — Uji akun nyata mode WAHA tahap 2
+- Berhasil: profile, riwayat `chats/*/messages` (desc/asc, ack), overview, foto chat, kontak, `groups` (180 grup ~6 dtk, `exclude=participants`), detail/peserta/setting/invite grup; `sendPoll` → `poll.vote` terdekripsi (`["Apel"]`, lalu `["Apel","Mangga"]`), `sendPollVote` muncul di HP; `presence.update` typing/paused (setelah online + subscribe); `call.received` → `calls/reject` → `call.rejected`; ubah subjek/deskripsi → `group.v2.update`; promote/demote → `group.v2.participants`; tag anggota → `group.v2.participants.tag`; announce dan approval → `group.v2.update`.
+- Fix: `GET participants/v2/tags*` kosong karena tag tidak tersimpan di metadata server → store tag per sesi.
 
 ### 2026-12-16 — Mode WAHA tahap 2
 - Profile, presence, calls, contacts, chatting tambahan, chats (16 + `GET /api/messages`), groups (39), `sendPollVote`; event `presence.update`, `call.*`, `poll.vote(.failed)`, `group.v2.*` (termasuk `participants.join-request` dan `participants.tag`).

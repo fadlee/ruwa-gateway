@@ -114,6 +114,8 @@ pub struct Session {
     activity: StdMutex<Option<i64>>,
     seen: StdMutex<Distinct>,
     pub presences: super::presence::Cache,
+    /// Group member tags seen in messages.
+    pub tags: super::groups::Tags,
     /// Profile picture URLs by chat id, kept a day (WAHA `profilePictures`).
     pub pictures: super::cache::TtlCache<Option<String>>,
     /// Latest ack per own message id (the chat store keeps none).
@@ -333,6 +335,7 @@ impl Waha {
             }),
             activity: StdMutex::new(None),
             presences: Default::default(),
+            tags: Default::default(),
             pictures: super::cache::TtlCache::new(Duration::from_secs(24 * 60 * 60)),
             acks: super::cache::TtlCache::new(Duration::from_secs(7 * 24 * 60 * 60)),
             seen: StdMutex::new(Distinct {

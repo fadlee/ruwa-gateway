@@ -16,15 +16,62 @@ use crate::{
     webhook::{Dispatcher, WebhookConfig},
 };
 
+/// Engine-level options every API mode (`rest`, later `waha`) needs. Each
+/// mode builds it from its own config, since env var names differ per mode.
+pub struct EngineOptions {
+    /// Application database (`DB_URI`).
+    pub db_uri: String,
+    /// Zone for API timestamps (`APP_TIMEZONE`).
+    pub timezone: chrono_tz::Tz,
+    pub devices: DeviceOptions,
+}
+
+/// The WhatsApp side shared by all API modes: database, device slots, and
+/// the presence pulse.
+pub struct Engine {
+    pub db: Db,
+    pub devices: Arc<DeviceManager>,
+}
+
+impl Engine {
+    pub async fn start(opts: EngineOptions, webhook: Dispatcher) -> anyhow::Result<Self> {
+        crate::events::set_app_timezone(opts.timezone);
+        if let Some(proxy) = &opts.devices.proxy {
+            tracing::info!(proxy = %proxy.url(), "applied outbound proxy");
+        }
+        let db = Db::open(&opts.db_uri)?;
+        let presence = opts.devices.presence.clone();
+        let devices = DeviceManager::bootstrap(opts.devices, db.clone(), webhook).await?;
+        crate::device::presence::start_pulse(devices.clone(), presence);
+        Ok(Self { db, devices })
+    }
+
+    /// Serves `app` on `addr` until Ctrl-C/SIGTERM, then stops every device.
+    pub async fn serve(self, app: axum::Router, addr: SocketAddr) -> anyhow::Result<()> {
+        let listener = TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("bind {addr}"))?;
+        tracing::info!(%addr, "ruwa-gateway listening");
+
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+
+        for device in self.devices.list().await {
+            device.stop().await;
+        }
+        Ok(())
+    }
+}
+
+/// `ruwa rest`: the GOWA-compatible API.
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let credentials = cfg.validate()?;
-    crate::events::set_app_timezone(cfg.timezone);
     let proxy = match cfg.proxy()? {
-        Some(url) => {
-            let proxy = crate::wa::proxy::Proxy::new(url)?;
-            tracing::info!(proxy = %proxy.url(), "applied outbound proxy from WHATSAPP_PROXY");
-            Some(Arc::new(proxy))
-        }
+        Some(url) => Some(Arc::new(crate::wa::proxy::Proxy::new(url)?)),
         None => None,
     };
 
@@ -40,35 +87,35 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         timeout: cfg.webhook_timeout,
         headers: crate::webhook::parse_header_pairs(&cfg.webhook_headers),
     })?;
-    let db = Db::open(&cfg.db_uri)?;
-    let presence_opts = PresenceOptions {
-        on_connect: cfg.presence_on_connect.clone(),
-        pulse_enabled: cfg.presence_pulse_enabled,
-        pulse_interval: cfg.presence_pulse_interval,
-        pulse_duration: cfg.presence_pulse_duration,
-    };
-    let devices = DeviceManager::bootstrap(
-        DeviceOptions {
-            root: PathBuf::from("storages/devices"),
-            qr_dir: PathBuf::from("statics/qrcode"),
-            os: cfg.os.clone(),
-            media_dir: PathBuf::from("statics/media"),
-            auto_download_media: cfg.auto_download_media,
-            ignore_status_media: cfg.ignore_status_media,
-            all_device_receipts: cfg.webhook_all_device_receipts,
-            auto_reject_call: cfg.auto_reject_call,
-            auto_mark_read: cfg.auto_mark_read,
-            auto_reply: cfg.auto_reply.clone(),
-            presence: presence_opts.clone(),
-            proxy,
-            include_outgoing: cfg.webhook_include_outgoing,
+    let engine = Engine::start(
+        EngineOptions {
+            db_uri: cfg.db_uri.clone(),
+            timezone: cfg.timezone,
+            devices: DeviceOptions {
+                root: PathBuf::from("storages/devices"),
+                qr_dir: PathBuf::from("statics/qrcode"),
+                os: cfg.os.clone(),
+                media_dir: PathBuf::from("statics/media"),
+                auto_download_media: cfg.auto_download_media,
+                ignore_status_media: cfg.ignore_status_media,
+                all_device_receipts: cfg.webhook_all_device_receipts,
+                auto_reject_call: cfg.auto_reject_call,
+                auto_mark_read: cfg.auto_mark_read,
+                auto_reply: cfg.auto_reply.clone(),
+                presence: PresenceOptions {
+                    on_connect: cfg.presence_on_connect.clone(),
+                    pulse_enabled: cfg.presence_pulse_enabled,
+                    pulse_interval: cfg.presence_pulse_interval,
+                    pulse_duration: cfg.presence_pulse_duration,
+                },
+                proxy,
+                include_outgoing: cfg.webhook_include_outgoing,
+            },
         },
-        db.clone(),
         webhook,
     )
     .await?;
-
-    crate::device::presence::start_pulse(devices.clone(), presence_opts);
+    let devices = engine.devices.clone();
 
     let ui = UiAsset::new(UiConfig {
         enabled: cfg.ui_enabled,
@@ -83,8 +130,10 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     });
     ui.start();
 
-    let scheduler =
-        ScheduleService::new(ScheduleStore::new(db), PathBuf::from("storages/scheduled"));
+    let scheduler = ScheduleService::new(
+        ScheduleStore::new(engine.db.clone()),
+        PathBuf::from("storages/scheduled"),
+    );
     Arc::new(Worker::new(
         scheduler.clone(),
         DeviceBackend {
@@ -103,7 +152,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         voip: devices.voip().clone(),
         ui,
         credentials: Arc::new(credentials),
-        devices: devices.clone(),
+        devices,
         settings: Arc::new(Settings {
             account_validation: cfg.account_validation,
             os: cfg.os.clone(),
@@ -115,24 +164,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         }),
     };
     let app = http::router(state);
-
-    let addr = SocketAddr::new(cfg.host, cfg.port);
-    let listener = TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("bind {addr}"))?;
-    tracing::info!(%addr, "ruwa-gateway listening");
-
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
-
-    for device in devices.list().await {
-        device.stop().await;
-    }
-    Ok(())
+    engine.serve(app, SocketAddr::new(cfg.host, cfg.port)).await
 }
 
 /// Resolves on Ctrl-C or, on unix, SIGTERM (what `docker stop` and systemd

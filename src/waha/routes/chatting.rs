@@ -92,7 +92,7 @@ fn require(fields: &[(&str, bool)]) -> WahaResult<()> {
 }
 
 /// GOWS send response: the serialized id of the new message.
-fn sent(session: &Session, chat_id: &str, message_id: &str) -> Json<Value> {
+pub(super) fn sent(session: &Session, chat_id: &str, message_id: &str) -> Json<Value> {
     let chat = ids::to_jid(chat_id);
     let me = session.device.jid().unwrap_or_default();
     Json(json!({
@@ -346,7 +346,7 @@ async fn send_video(State(waha): St, Body(req): Body<MediaRequest>) -> WahaResul
 
 /// Build-and-deliver for message kinds the GOWA usecases do not shape the
 /// WAHA way (named locations, raw vCards).
-async fn deliver(
+pub(super) async fn deliver(
     session: &Session,
     chat_id: &str,
     message: proto::Message,
@@ -360,7 +360,7 @@ async fn deliver(
     Ok(sent(session, chat_id, &id))
 }
 
-async fn reply_context(
+pub(super) async fn reply_context(
     session: &Session,
     chat_id: &str,
     reply_to: Option<&str>,

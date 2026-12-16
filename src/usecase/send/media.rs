@@ -193,6 +193,139 @@ fn boxed(ci: proto::ContextInfo) -> Option<Box<proto::ContextInfo>> {
     (ci != proto::ContextInfo::default()).then(|| Box::new(ci))
 }
 
+/// Decode, compress and thumbnail an image for sending.
+pub(crate) async fn prepare_image(
+    raw: Upload,
+    compress: bool,
+    hd: bool,
+) -> ApiResult<media::image::PreparedImage> {
+    tokio::task::spawn_blocking(move || media::image::prepare(raw.bytes, compress, hd))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(|e| ApiError::internal(format!("failed to open image for sending: {e}")))
+}
+
+/// Upload a prepared image and build its message.
+pub(crate) async fn image_message(
+    client: &Client,
+    prepared: media::image::PreparedImage,
+    caption: &str,
+    ci: proto::ContextInfo,
+) -> ApiResult<proto::Message> {
+    let (width, height, thumbnail, mime) = (
+        prepared.width,
+        prepared.height,
+        prepared.thumbnail,
+        prepared.mime,
+    );
+    let uploaded = upload(client, prepared.bytes, MediaType::Image).await?;
+    let mut message = sdk::media::image_message(uploaded, {
+        let mut o = sdk::media::ImageOptions::default();
+        o.caption = Some(caption.to_owned());
+        o.mimetype = Some(mime);
+        o.jpeg_thumbnail = thumbnail;
+        o.context_info = boxed(ci);
+        o
+    });
+    if let Some(img) = message.image_message.as_option_mut() {
+        img.width = Some(width);
+        img.height = Some(height);
+    }
+    Ok(message)
+}
+
+/// Video build options.
+pub(crate) struct VideoBuild<'a> {
+    pub compress: bool,
+    pub hd: bool,
+    pub caption: &'a str,
+    pub gif_playback: bool,
+}
+
+/// Thumbnail, transcode and upload a video and build its message.
+pub(crate) async fn video_message(
+    client: &Client,
+    raw: Upload,
+    opts: VideoBuild<'_>,
+    ci: proto::ContextInfo,
+) -> ApiResult<proto::Message> {
+    if !ffmpeg::available() {
+        return Err(ApiError::internal("ffmpeg not installed"));
+    }
+    let dir = tempfile::tempdir().map_err(ApiError::internal)?;
+    let input = write_temp(dir.path(), &raw.filename, &raw.bytes).await?;
+    let thumbnail = ffmpeg::video_thumbnail(&input)
+        .await
+        .map_err(|e| ApiError::internal(format!("failed to create thumbnail: {e}")))?;
+    let bytes = match ffmpeg::transcode_video(&input, opts.compress, opts.hd).await {
+        Ok(Some(out)) => out,
+        Ok(None) => raw.bytes,
+        Err(e) if opts.hd => {
+            return Err(ApiError::internal(format!(
+                "failed to convert video to HD: {e}"
+            )));
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "video compression failed, sending original");
+            raw.bytes
+        }
+    };
+    let seconds = ffmpeg::duration_secs(&input).await;
+    let mime = media::detect_mime(&bytes, &raw.filename);
+    let uploaded = upload(client, bytes, MediaType::Video).await?;
+    Ok(sdk::media::video_message(uploaded, {
+        let mut o = VideoOptions::default();
+        o.caption = Some(opts.caption.to_owned());
+        o.mimetype = Some(mime);
+        o.jpeg_thumbnail = Some(thumbnail);
+        o.duration_seconds = (seconds > 0).then_some(seconds);
+        o.gif_playback = Some(opts.gif_playback);
+        o.context_info = boxed(ci);
+        o
+    }))
+}
+
+/// Upload audio (a voice note when `ptt`: OGG Opus with a waveform) and
+/// build its message.
+pub(crate) async fn audio_message(
+    client: &Client,
+    raw: Upload,
+    ptt: bool,
+    ci: proto::ContextInfo,
+) -> ApiResult<proto::Message> {
+    let mut mime = media::detect_mime(&raw.bytes, &raw.filename);
+    let dir = tempfile::tempdir().map_err(ApiError::internal)?;
+    let input = write_temp(dir.path(), &raw.filename, &raw.bytes).await?;
+    let seconds = ffmpeg::duration_secs(&input).await;
+
+    let mut bytes = raw.bytes;
+    let mut waveform = None;
+    if ptt {
+        waveform = Some(ffmpeg::waveform(&input, seconds).await);
+        if !mime.starts_with("audio/ogg") {
+            if !ffmpeg::available() {
+                return Err(ApiError::internal(
+                    "ffmpeg not installed (required for PTT voice notes)",
+                ));
+            }
+            bytes = ffmpeg::to_ogg_opus(&input).await.map_err(|e| {
+                ApiError::internal(format!("failed to convert audio to OGG Opus for PTT: {e}"))
+            })?;
+        }
+        mime = "audio/ogg; codecs=opus".to_owned();
+    }
+    let uploaded = upload(client, bytes, MediaType::Audio).await?;
+    Ok(sdk::media::audio_message(uploaded, {
+        let mut o = AudioOptions::default();
+        o.mimetype = Some(mime);
+        o.duration_seconds = Some(seconds);
+        o.ptt = Some(ptt);
+        o.waveform = waveform;
+        o.context_info = boxed(ci);
+        o
+    }))
+}
+
 pub async fn send_image(
     device: &DeviceInstance,
     mut req: ImageRequest,
@@ -225,12 +358,7 @@ pub async fn send_image(
         "image",
     )
     .await?;
-    let (compress, hd) = (req.compress, req.hd);
-    let prepared =
-        tokio::task::spawn_blocking(move || media::image::prepare(raw.bytes, compress, hd))
-            .await
-            .map_err(ApiError::internal)?
-            .map_err(|e| ApiError::internal(format!("failed to open image for sending: {e}")))?;
+    let prepared = prepare_image(raw, req.compress, req.hd).await?;
 
     let mut ci = base_context(req.is_forwarded, req.duration);
     let mentions = resolve_mentions(
@@ -246,24 +374,8 @@ pub async fn send_image(
     }
     merge_reply(device, &mut ci, req.reply_message_id.as_deref(), &recipient).await;
 
-    let (width, height, thumbnail, mime) = (
-        prepared.width,
-        prepared.height,
-        prepared.thumbnail,
-        prepared.mime,
-    );
-    let uploaded = upload(&client, prepared.bytes, MediaType::Image).await?;
-    let mut message = sdk::media::image_message(uploaded, {
-        let mut o = sdk::media::ImageOptions::default();
-        o.caption = Some(req.caption.clone());
-        o.mimetype = Some(mime);
-        o.jpeg_thumbnail = thumbnail;
-        o.context_info = boxed(ci);
-        o
-    });
+    let mut message = image_message(&client, prepared, &req.caption, ci).await?;
     if let Some(img) = message.image_message.as_option_mut() {
-        img.width = Some(width);
-        img.height = Some(height);
         img.view_once = Some(req.view_once);
     }
 
@@ -406,30 +518,6 @@ pub async fn send_video(
         "video",
     )
     .await?;
-    if !ffmpeg::available() {
-        return Err(ApiError::internal("ffmpeg not installed"));
-    }
-    let dir = tempfile::tempdir().map_err(ApiError::internal)?;
-    let input = write_temp(dir.path(), &raw.filename, &raw.bytes).await?;
-    let thumbnail = ffmpeg::video_thumbnail(&input)
-        .await
-        .map_err(|e| ApiError::internal(format!("failed to create thumbnail: {e}")))?;
-    let bytes = match ffmpeg::transcode_video(&input, req.compress, req.hd).await {
-        Ok(Some(out)) => out,
-        Ok(None) => raw.bytes,
-        Err(e) if req.hd => {
-            return Err(ApiError::internal(format!(
-                "failed to convert video to HD: {e}"
-            )));
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "video compression failed, sending original");
-            raw.bytes
-        }
-    };
-    let seconds = ffmpeg::duration_secs(&input).await;
-    let mime = media::detect_mime(&bytes, &raw.filename);
-
     let mut ci = base_context(req.is_forwarded, req.duration);
     let mentions = resolve_mentions(
         &client,
@@ -444,17 +532,18 @@ pub async fn send_video(
     }
     merge_reply(device, &mut ci, req.reply_message_id.as_deref(), &recipient).await;
 
-    let uploaded = upload(&client, bytes, MediaType::Video).await?;
-    let mut message = sdk::media::video_message(uploaded, {
-        let mut o = VideoOptions::default();
-        o.caption = Some(req.caption.clone());
-        o.mimetype = Some(mime);
-        o.jpeg_thumbnail = Some(thumbnail);
-        o.duration_seconds = (seconds > 0).then_some(seconds);
-        o.gif_playback = Some(req.gif_playback);
-        o.context_info = boxed(ci);
-        o
-    });
+    let mut message = video_message(
+        &client,
+        raw,
+        VideoBuild {
+            compress: req.compress,
+            hd: req.hd,
+            caption: &req.caption,
+            gif_playback: req.gif_playback,
+        },
+        ci,
+    )
+    .await?;
     if let Some(v) = message.video_message.as_option_mut() {
         v.view_once = Some(req.view_once);
     }
@@ -522,40 +611,9 @@ pub async fn send_audio(
         "audio",
     )
     .await?;
-    let mut mime = media::detect_mime(&raw.bytes, &raw.filename);
-    let dir = tempfile::tempdir().map_err(ApiError::internal)?;
-    let input = write_temp(dir.path(), &raw.filename, &raw.bytes).await?;
-    let seconds = ffmpeg::duration_secs(&input).await;
-
-    let mut bytes = raw.bytes;
-    let mut waveform = None;
-    if req.ptt {
-        waveform = Some(ffmpeg::waveform(&input, seconds).await);
-        if !mime.starts_with("audio/ogg") {
-            if !ffmpeg::available() {
-                return Err(ApiError::internal(
-                    "ffmpeg not installed (required for PTT voice notes)",
-                ));
-            }
-            bytes = ffmpeg::to_ogg_opus(&input).await.map_err(|e| {
-                ApiError::internal(format!("failed to convert audio to OGG Opus for PTT: {e}"))
-            })?;
-        }
-        mime = "audio/ogg; codecs=opus".to_owned();
-    }
-
     let mut ci = base_context(req.is_forwarded, req.duration);
     merge_reply(device, &mut ci, req.reply_message_id.as_deref(), &recipient).await;
-    let uploaded = upload(&client, bytes, MediaType::Audio).await?;
-    let message = sdk::media::audio_message(uploaded, {
-        let mut o = AudioOptions::default();
-        o.mimetype = Some(mime);
-        o.duration_seconds = Some(seconds);
-        o.ptt = Some(req.ptt);
-        o.waveform = waveform;
-        o.context_info = boxed(ci);
-        o
-    });
+    let message = audio_message(&client, raw, req.ptt, ci).await?;
     let message_id = deliver(device, &client, &recipient, message, "🎵 Audio").await?;
     Ok(SendResponse {
         status: format!(

@@ -1,13 +1,18 @@
 //! WAHA HTTP routes (`docs/upstream/waha/openapi.json`).
 
+pub mod channels;
 pub mod chats;
 pub mod chatting;
 pub mod contacts;
+pub mod events;
 pub mod files;
 pub mod groups;
+pub mod labels;
+pub mod lids;
 pub mod pairing;
 pub mod profile;
 pub mod sessions;
+pub mod status;
 
 use std::sync::Arc;
 
@@ -63,6 +68,11 @@ pub fn router(waha: Arc<Waha>, auth: Auth) -> Router {
         .merge(contacts::routes())
         .merge(chats::routes())
         .merge(groups::routes())
+        .merge(lids::routes())
+        .merge(labels::routes())
+        .merge(events::routes())
+        .merge(status::routes())
+        .merge(channels::routes())
         .merge(files::routes())
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(Arc::new(auth), require_key))

@@ -11,7 +11,9 @@ pub use media::{
     AudioRequest, FileRequest, ImageRequest, SendSettings, VideoRequest, send_audio, send_file,
     send_image, send_video,
 };
-pub(crate) use media::{is_url, upload};
+pub(crate) use media::{
+    VideoBuild, audio_message, image_message, is_url, prepare_image, upload, video_message,
+};
 pub use poll::{PollRequest, send_poll};
 pub use presence::{ChatPresenceRequest, PresenceRequest, send_chat_presence, send_presence};
 pub(crate) use rich::link_preview_message;

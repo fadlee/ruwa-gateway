@@ -1981,3 +1981,340 @@ async fn files_and_unknown_routes() {
     assert_eq!(body["message"], "Cannot GET /api/nope");
     assert!(Path::new(&h.waha.settings.files_dir).exists());
 }
+
+// ---- Stage 3: labels, channels, status, lids, events ----
+
+#[test]
+fn stage3_routes_exist_in_spec() {
+    let routes = [
+        ("get", "/api/{session}/labels"),
+        ("post", "/api/{session}/labels"),
+        ("put", "/api/{session}/labels/{labelId}"),
+        ("delete", "/api/{session}/labels/{labelId}"),
+        ("get", "/api/{session}/labels/chats/{chatId}"),
+        ("put", "/api/{session}/labels/chats/{chatId}"),
+        ("get", "/api/{session}/labels/{labelId}/chats"),
+        ("get", "/api/{session}/lids"),
+        ("get", "/api/{session}/lids/count"),
+        ("get", "/api/{session}/lids/{lid}"),
+        ("get", "/api/{session}/lids/pn/{phoneNumber}"),
+        ("post", "/api/{session}/events"),
+        ("post", "/api/{session}/status/text"),
+        ("post", "/api/{session}/status/image"),
+        ("post", "/api/{session}/status/voice"),
+        ("post", "/api/{session}/status/video"),
+        ("post", "/api/{session}/status/delete"),
+        ("get", "/api/{session}/status/new-message-id"),
+        ("get", "/api/{session}/channels"),
+        ("post", "/api/{session}/channels"),
+        ("get", "/api/{session}/channels/{id}"),
+        ("delete", "/api/{session}/channels/{id}"),
+        ("get", "/api/{session}/channels/{id}/messages/preview"),
+        ("post", "/api/{session}/channels/{id}/follow"),
+        ("post", "/api/{session}/channels/{id}/unfollow"),
+        ("post", "/api/{session}/channels/{id}/mute"),
+        ("post", "/api/{session}/channels/{id}/unmute"),
+        ("post", "/api/{session}/channels/search/by-view"),
+        ("post", "/api/{session}/channels/search/by-text"),
+        ("get", "/api/{session}/channels/search/views"),
+        ("get", "/api/{session}/channels/search/countries"),
+        ("get", "/api/{session}/channels/search/categories"),
+    ];
+    for (method, path) in routes {
+        assert!(
+            SPEC["paths"][path].get(method).is_some(),
+            "{method} {path} not in openapi.json"
+        );
+    }
+}
+
+fn label_edit(
+    deleted: bool,
+    full_sync: bool,
+) -> crate::wa::sdk::wacore::types::events::LabelEditUpdate {
+    use proto::sync_action_value::label_edit_action::ListType;
+    let mut action = proto::sync_action_value::LabelEditAction::default();
+    if deleted {
+        action.deleted = Some(true);
+    } else {
+        action.name = Some("Lead".into());
+        action.color = Some(1);
+        action.r#type = Some(ListType::CUSTOM);
+        action.is_active = Some(true);
+    }
+    crate::wa::sdk::wacore::types::events::LabelEditUpdate::builder()
+        .label_id("3".into())
+        .timestamp(crate::wa::sdk::wacore::time::from_millis(0).unwrap())
+        .action(Box::new(action))
+        .from_full_sync(full_sync)
+        .build()
+}
+
+#[test]
+fn golden_label_upsert_and_deleted() {
+    let (event, payload) = super::labels::edit_event(&label_edit(false, false)).unwrap();
+    assert_eq!(event, "label.upsert");
+    assert_eq!(
+        payload,
+        json!({"id": "3", "name": "Lead", "color": 1, "colorHex": "#64c4ff", "type": 5, "isActive": true})
+    );
+    assert_schema("Label", &payload);
+    assert_schema("WAHAWebhookLabelUpsert", &env(event, payload));
+
+    let (event, payload) = super::labels::edit_event(&label_edit(true, false)).unwrap();
+    assert_eq!(event, "label.deleted");
+    assert_eq!(payload["id"], "3");
+    assert_schema("WAHAWebhookLabelDeleted", &env(event, payload));
+
+    assert!(super::labels::edit_event(&label_edit(false, true)).is_none());
+}
+
+#[test]
+fn golden_label_chat_added_and_deleted() {
+    for (labeled, name, schema) in [
+        (true, "label.chat.added", "WAHAWebhookLabelChatAdded"),
+        (false, "label.chat.deleted", "WAHAWebhookLabelChatDeleted"),
+    ] {
+        let mut action = proto::sync_action_value::LabelAssociationAction::default();
+        action.labeled = Some(labeled);
+        let update = crate::wa::sdk::wacore::types::events::LabelAssociationUpdate::builder()
+            .label_id("3".into())
+            .chat_jid(Jid::from_str("111:2@s.whatsapp.net").unwrap())
+            .timestamp(crate::wa::sdk::wacore::time::from_millis(0).unwrap())
+            .action(Box::new(action))
+            .from_full_sync(false)
+            .build();
+        let (event, payload) = super::labels::association_event(&update).unwrap();
+        assert_eq!(event, name);
+        assert_eq!(
+            payload,
+            json!({"labelId": "3", "label": null, "chatId": "111@c.us"})
+        );
+        assert_schema("LabelChatAssociation", &payload);
+        assert_schema(schema, &env(event, payload));
+    }
+}
+
+fn event_response_message(chat: &str, participant: Option<&str>) -> proto::Message {
+    let mut key = proto::MessageKey::default();
+    key.remote_jid = Some(chat.into());
+    key.from_me = Some(true);
+    key.id = Some("EVT1".into());
+    key.participant = participant.map(str::to_owned);
+    let mut enc = proto::message::EncEventResponseMessage::default();
+    enc.event_creation_message_key = MessageField::some(key);
+    enc.enc_payload = Some(vec![1, 2, 3]);
+    enc.enc_iv = Some(vec![0; 12]);
+    let mut m = proto::Message::default();
+    m.enc_event_response_message = MessageField::some(enc);
+    m
+}
+
+#[test]
+fn golden_event_response_and_failed() {
+    let me = own("999@s.whatsapp.net");
+    let m = incoming(
+        "123-456@g.us",
+        "111@s.whatsapp.net",
+        false,
+        event_response_message("123-456@g.us", Some("999@s.whatsapp.net")),
+    );
+    assert!(super::rsvp::is_response(&m.message));
+    assert!(!message::is_regular(&m.message));
+    let key = events::OurKey::new(
+        m.message
+            .enc_event_response_message
+            .as_option()
+            .unwrap()
+            .event_creation_message_key
+            .as_option()
+            .unwrap(),
+        &me,
+        "123-456@g.us",
+    );
+    let mut response = proto::message::EventResponseMessage::default();
+    response.response = Some(proto::message::event_response_message::EventResponseType::GOING);
+    response.timestamp_ms = Some(1_700_000_000_123);
+    let payload = super::rsvp::response_payload(&m, Source::App, &key, &me, Some(&response));
+    assert_eq!(
+        payload["eventResponse"],
+        json!({"response": "GOING", "timestampMs": 1_700_000_000_123i64, "extraGuestCount": 0})
+    );
+    assert_eq!(
+        payload["eventCreationKey"]["id"],
+        "true_123-456@g.us_EVT1_999@c.us"
+    );
+    assert_eq!(payload["participant"], "111@c.us");
+    assert_schema("EventResponsePayload", &payload);
+    assert_schema("WAHAWebhookEventResponse", &env("event.response", payload));
+
+    let failed = super::rsvp::response_payload(&m, Source::App, &key, &me, None);
+    assert!(failed["eventResponse"].is_null());
+    assert_schema(
+        "WAHAWebhookEventResponseFailed",
+        &env("event.response.failed", failed),
+    );
+}
+
+#[test]
+fn event_response_decrypts_with_stored_secret() {
+    use crate::wa::sdk::wacore::event::{
+        decrypt_event_response_with_secret, encrypt_event_response_with_secret,
+    };
+    let secret = [7u8; 32];
+    let mut response = proto::message::EventResponseMessage::default();
+    response.response = Some(proto::message::event_response_message::EventResponseType::MAYBE);
+    response.extra_guest_count = Some(2);
+    let (payload, iv) = encrypt_event_response_with_secret(
+        &response,
+        &secret,
+        "EVT1",
+        "999@s.whatsapp.net",
+        "111@s.whatsapp.net",
+    )
+    .unwrap();
+    let opened = decrypt_event_response_with_secret(
+        &payload,
+        &iv,
+        &secret,
+        "EVT1",
+        "999@s.whatsapp.net",
+        "111@s.whatsapp.net",
+    )
+    .unwrap();
+    assert_eq!(
+        super::rsvp::response_json(&opened),
+        json!({"response": "MAYBE", "timestampMs": null, "extraGuestCount": 2})
+    );
+}
+
+#[test]
+fn stage3_response_shapes() {
+    assert_schema(
+        "LidToPhoneNumber",
+        &super::routes::lids::mapping_json(Some("1@lid"), Some("2@c.us")),
+    );
+    assert_schema(
+        "LidToPhoneNumber",
+        &super::routes::lids::mapping_json(Some("1@lid"), None),
+    );
+    let mut label = crate::wa::sdk::wacore::types::labels::ChatLabel::custom("1", "Lead");
+    label.color = Some(0);
+    let value = super::labels::label_json(&label);
+    assert_eq!(value["colorHex"], "#ff9485");
+    assert_schema("Label", &value);
+    for (list, key, schema) in [
+        (&super::channels::VIEWS[..], "value", "ChannelView"),
+        (&super::channels::CATEGORIES[..], "value", "ChannelCategory"),
+        (&super::channels::COUNTRIES[..], "code", "ChannelCountry"),
+    ] {
+        for (k, v) in list {
+            assert_schema(schema, &json!({key: k, "name": v}));
+        }
+    }
+}
+
+#[tokio::test]
+async fn stage3_validate_first() {
+    let h = open().await;
+    for (method, path, body, message) in [
+        (
+            "POST",
+            "/api/default/labels",
+            json!({"name": ""}),
+            json!(["name should not be empty"]),
+        ),
+        (
+            "POST",
+            "/api/default/events",
+            json!({}),
+            json!(["chatId should not be empty", "event should not be empty"]),
+        ),
+        (
+            "POST",
+            "/api/default/events",
+            json!({"chatId": "1@c.us", "event": {"name": "x", "startTime": "soon"}}),
+            json!(["event.startTime must be a number conforming to the specified constraints"]),
+        ),
+        (
+            "POST",
+            "/api/default/status/text",
+            json!({}),
+            json!(["text should not be empty"]),
+        ),
+        (
+            "POST",
+            "/api/default/status/image",
+            json!({}),
+            json!(["file should not be empty"]),
+        ),
+        (
+            "POST",
+            "/api/default/status/delete",
+            json!({}),
+            json!(["id should not be empty"]),
+        ),
+        (
+            "POST",
+            "/api/default/channels",
+            json!({}),
+            json!(["name should not be empty"]),
+        ),
+        (
+            "PUT",
+            "/api/default/labels/chats/1@c.us",
+            json!({}),
+            json!(["labels must be an array"]),
+        ),
+    ] {
+        let (status, got) = call(&h.app, method, path, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {got}");
+        assert_eq!(got["message"], message, "{method} {path}");
+    }
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/api/default/labels",
+        Some(json!({"name": "Lead"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["message"], "'color' or 'colorHex' is required");
+    let (status, body) = call(&h.app, "GET", "/api/default/lids/123@c.us", None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["message"], "Invalid LID - it must end with @lid");
+    let (status, _) = call(
+        &h.app,
+        "GET",
+        "/api/default/channels/1@newsletter/messages/preview?limit=x",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for (method, path) in [
+        ("GET", "/api/default/labels"),
+        ("GET", "/api/default/labels/chats/1@c.us"),
+        ("GET", "/api/default/labels/1/chats"),
+        ("GET", "/api/default/lids"),
+        ("GET", "/api/default/lids/count"),
+        ("GET", "/api/default/lids/123"),
+        ("GET", "/api/default/lids/pn/123@c.us"),
+        ("GET", "/api/default/status/new-message-id"),
+        ("GET", "/api/default/channels"),
+        ("GET", "/api/default/channels/1@newsletter"),
+        ("GET", "/api/default/channels/search/views"),
+        ("POST", "/api/default/channels/1@newsletter/follow"),
+        ("POST", "/api/default/channels/search/by-text"),
+    ] {
+        let (status, body) = call(&h.app, method, path, None).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{method} {path}: {body}"
+        );
+    }
+    // A LID answers itself without a session lookup.
+    let (status, body) = call(&h.app, "GET", "/api/default/lids/pn/5@lid", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"lid": "5@lid", "pn": null}));
+}

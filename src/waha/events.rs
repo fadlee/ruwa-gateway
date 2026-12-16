@@ -108,6 +108,16 @@ fn on_event(waha: &Arc<Waha>, session: &Arc<Session>, event: &Event) {
         }
         Event::IncomingCall(call) => on_call(waha, session, call),
         Event::GroupUpdate(update) => on_group(waha, session, update),
+        Event::LabelEditUpdate(update) => {
+            if let Some((event, payload)) = super::labels::edit_event(update) {
+                waha.emit(session, event, payload);
+            }
+        }
+        Event::LabelAssociationUpdate(update) => {
+            if let Some((event, payload)) = super::labels::association_event(update) {
+                waha.emit(session, event, payload);
+            }
+        }
         _ => {}
     }
 }
@@ -411,6 +421,17 @@ fn on_message(
             );
         }
         waha.emit(session, event, payload);
+    }
+    if super::rsvp::is_response(&m.message) {
+        let (waha, session, m) = (waha.clone(), session.clone(), m.clone());
+        tokio::spawn(async move {
+            super::rsvp::on_response(&waha, &session, &m, source, &me).await;
+        });
+        return;
+    }
+    if super::rsvp::creation(&m.message).is_some() {
+        let (waha, session, m) = (waha.clone(), session.clone(), m.clone());
+        tokio::spawn(async move { super::rsvp::remember(&waha, &session, &m).await });
     }
     let has_vote = msgx::unwrap(&m.message)
         .poll_update_message

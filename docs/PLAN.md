@@ -106,7 +106,7 @@ Kontrak: `docs/upstream/waha/` (WAHA `2026.11.1`). Satu mode per proses; storage
 - [x] Refactor `server.rs`: `EngineOptions` + `Engine::start/serve` dipakai bersama
 - [x] Tahap 1 — inti: abstraksi sink event, `Command::Waha` + `WahaConfig`, auth `X-Api-Key`, konversi `@c.us`/message id, `/api/sessions/*`, `/api/{session}/auth/qr|request-code`, `sendText|Image|File|Voice|Video|Location|ContactVcard|Poll`, `sendSeen`, typing, `reaction`, webhook `message|message.any|message.ack|session.status|message.reaction|message.revoked|message.edited`
 - [x] Tahap 2 — chats/messages, contacts, groups, presence, profile + event `group.v2.*`, `presence.update`, `poll.vote`, `call.*`
-- [ ] Tahap 3 — labels, channels, status, lids, events (cek dukungan whatsapp-rust dulu)
+- [x] Tahap 3 — labels (7 endpoint + `label.upsert|deleted|chat.added|chat.deleted`), lids (4), status (6), channels (14; `search/by-view|by-text` 501), events (`POST /api/{session}/events` + `event.response(.failed)`)
 - Di luar scope: `/api/screenshot` (WEBJS), `sendButtons|sendList`, `server/debug`, `_data` mentah, dashboard WAHA
 
 ## Fase 5 — Opsional

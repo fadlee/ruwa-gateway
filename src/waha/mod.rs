@@ -4,6 +4,7 @@
 
 pub mod auth;
 pub mod cache;
+pub mod channels;
 pub mod config;
 #[cfg(test)]
 mod contract_tests;
@@ -11,10 +12,12 @@ pub mod error;
 pub mod events;
 pub mod groups;
 pub mod ids;
+pub mod labels;
 pub mod message;
 pub mod polls;
 pub mod presence;
 pub mod routes;
+pub mod rsvp;
 pub mod session;
 pub mod webhook;
 

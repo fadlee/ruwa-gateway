@@ -16,11 +16,10 @@
 
 ## Langkah berikutnya
 
-1. Uji manual `ruwa waha` dengan akun nyata: pairing QR + kode, kirim/terima teks & media (unduh media ke `/api/files`), ack, reaction, revoke/edit, pindah `rest` ↔ `waha` tanpa scan ulang. Uji juga `ruwa rest` login setelah fix fitur `ring` (lihat Log).
+1. Sisa uji mode WAHA: `sendSeen`, login dengan kode (`request-code`), grup (kirim + `message.ack.group`).
 2. Mode WAHA tahap 2 (PLAN): chats/messages, contacts, groups, presence, profile + event `group.v2.*`, `presence.update`, `poll.vote`, `call.*`.
 3. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
 4. Env GOWA tersisa: `WHATSAPP_FULL_HISTORY_*` (cek dulu dukungan SDK), `APP_TRUSTED_ORIGINS`.
-5. Rilis stabil: naikkan `version` ke `0.1.0` lalu push tag `v0.1.0`.
 
 ## Keputusan yang sudah diambil
 
@@ -187,6 +186,10 @@
   - zapfast (pola multi-akun): `~/.opensrc/repos/github.com/crmne/zapfast/main`
 
 ## Log
+
+### 2026-12-16 — Rilis `v0.1.1`
+- `v0.1.0` tidak bisa tersambung ke WhatsApp (fitur `ring` whatsapp-rust tidak aktif → `No rustls crypto provider configured`). `v0.1.1` membawa fix itu + mode WAHA tahap 1.
+- Diuji di akun nyata: pindah `waha` → `rest` tanpa scan ulang, device langsung `connected`, `/send/message` terkirim.
 
 ### 2026-12-16 — Uji akun nyata mode WAHA
 - Login QR, kirim teks/gambar/lokasi/kontak/poll/reply/reaction/typing, terima teks/foto/voice/edit/hapus/reaction, unduh media via `/api/files` (401 tanpa key): berhasil.

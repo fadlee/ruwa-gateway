@@ -583,21 +583,32 @@ async fn send_seen(State(waha): St, Body(req): Body<SeenRequest>) -> WahaResult<
     };
     if wanted.is_empty() {
         let since = crate::device::now() - 7 * 24 * 3600;
-        let rows = session
-            .device
-            .chats()
-            .list_messages(crate::storage::chat::MessageFilter {
-                device_id: session.device.storage_partition(),
-                chat_jid: chat.to_non_ad().to_string(),
-                limit: 100,
-                start_time: Some(since),
-                is_from_me: Some(false),
-                ..Default::default()
-            })
-            .await
-            .map_err(WahaError::internal)?;
-        for row in rows {
-            push(Some(row.message.sender.clone()), row.message.id.clone());
+        // Chat storage keeps direct chats under the phone number; a `@lid`
+        // chat id is looked up under its PN too.
+        let mut keys = vec![chat.to_non_ad().to_string()];
+        if let Ok(pn) = gowa::resolve_recipient(&client, &chat_raw, false).await {
+            let pn = pn.to_non_ad().to_string();
+            if !keys.contains(&pn) {
+                keys.push(pn);
+            }
+        }
+        for key in keys {
+            let rows = session
+                .device
+                .chats()
+                .list_messages(crate::storage::chat::MessageFilter {
+                    device_id: session.device.storage_partition(),
+                    chat_jid: key,
+                    limit: 100,
+                    start_time: Some(since),
+                    is_from_me: Some(false),
+                    ..Default::default()
+                })
+                .await
+                .map_err(WahaError::internal)?;
+            for row in rows {
+                push(Some(row.message.sender.clone()), row.message.id.clone());
+            }
         }
     } else {
         for raw in wanted {

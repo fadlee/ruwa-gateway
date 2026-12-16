@@ -16,7 +16,7 @@
 
 ## Langkah berikutnya
 
-1. Sisa uji mode WAHA: `sendSeen`, login dengan kode (`request-code`), grup (kirim + `message.ack.group`).
+1. Sisa uji mode WAHA: grup (kirim + `message.ack.group`).
 2. Mode WAHA tahap 2 (PLAN): chats/messages, contacts, groups, presence, profile + event `group.v2.*`, `presence.update`, `poll.vote`, `call.*`.
 3. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
 4. Env GOWA tersisa: `WHATSAPP_FULL_HISTORY_*` (cek dulu dukungan SDK), `APP_TRUSTED_ORIGINS`.
@@ -186,6 +186,11 @@
   - zapfast (pola multi-akun): `~/.opensrc/repos/github.com/crmne/zapfast/main`
 
 ## Log
+
+### 2026-12-16 — Uji `sendSeen` dan `request-code` (akun nyata)
+- `sendSeen` dengan `messageIds` hanya menandai pesan itu; tanpa id menandai semua pesan masuk 7 hari terakhir.
+- Fix: `sendSeen` tanpa id dengan `chatId` `@lid` tidak menemukan pesan (chat pribadi disimpan di bawah nomor HP) → kini juga dicari lewat PN hasil `resolve_recipient`.
+- `request-code` → kode 8 karakter, login berhasil (sesi `WORKING`, `me` lengkap); percobaan pertama ditolak HP ("incorrect code"), kemungkinan salah ketik `S`/`5` atau `A`/`4`. `DELETE /api/sessions/{name}` logout di WhatsApp lalu hapus slot.
 
 ### 2026-12-16 — Rilis `v0.1.1`
 - `v0.1.0` tidak bisa tersambung ke WhatsApp (fitur `ring` whatsapp-rust tidak aktif → `No rustls crypto provider configured`). `v0.1.1` membawa fix itu + mode WAHA tahap 1.

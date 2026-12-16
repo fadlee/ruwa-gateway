@@ -201,8 +201,11 @@ pub fn open_stored(
 
 /// The `EventMessage` for `POST /api/{session}/events` (GOWS `sendEvent`:
 /// a location carries only its name) with a fresh message secret.
+/// `isCanceled` must be set: WhatsApp mobile silently drops an event without
+/// it (delivered, never shown).
 pub fn build(event: &EventInput, context: proto::ContextInfo) -> proto::Message {
     let mut e = proto::message::EventMessage::default();
+    e.is_canceled = Some(false);
     e.name = Some(event.name.clone());
     e.description = event.description.clone();
     e.start_time = Some(event.start_time);
@@ -360,6 +363,7 @@ mod tests {
         let message = build(&input, proto::ContextInfo::default());
         let e = message.event_message.as_option().unwrap();
         assert_eq!(e.name.as_deref(), Some("Launch"));
+        assert_eq!(e.is_canceled, Some(false));
         assert_eq!(e.start_time, Some(2063137000));
         assert_eq!(
             e.location.as_option().unwrap().name.as_deref(),

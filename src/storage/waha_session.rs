@@ -109,6 +109,72 @@ impl WahaSessionStore {
     }
 }
 
+diesel::table! {
+    waha_polls (device_id, message_id) {
+        device_id -> Text,
+        message_id -> Text,
+        chat_jid -> Text,
+        creator_jid -> Text,
+        from_me -> Bool,
+        secret -> Binary,
+        options -> Text,
+        created_at -> BigInt,
+    }
+}
+
+/// A poll a WAHA session has seen: what is needed to open and cast votes.
+#[derive(Debug, Clone, PartialEq, Eq, Queryable, Selectable, Insertable)]
+#[diesel(table_name = waha_polls)]
+pub struct WahaPoll {
+    pub device_id: String,
+    pub message_id: String,
+    pub chat_jid: String,
+    pub creator_jid: String,
+    pub from_me: bool,
+    pub secret: Vec<u8>,
+    /// JSON array of option names.
+    pub options: String,
+    pub created_at: i64,
+}
+
+impl WahaPoll {
+    pub fn option_names(&self) -> Vec<String> {
+        serde_json::from_str(&self.options).unwrap_or_default()
+    }
+}
+
+impl WahaSessionStore {
+    /// Keep a poll (the first copy wins: a resend carries the same secret).
+    pub async fn save_poll(&self, poll: WahaPoll) -> anyhow::Result<()> {
+        self.db
+            .run(move |c| {
+                diesel::insert_into(waha_polls::table)
+                    .values(&poll)
+                    .on_conflict_do_nothing()
+                    .execute(c)
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn poll(
+        &self,
+        device_id: &str,
+        message_id: &str,
+    ) -> anyhow::Result<Option<WahaPoll>> {
+        let (device, id) = (device_id.to_owned(), message_id.to_owned());
+        self.db
+            .run(move |c| {
+                waha_polls::table
+                    .find((device, id))
+                    .select(WahaPoll::as_select())
+                    .first(c)
+                    .optional()
+            })
+            .await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,5 +207,39 @@ mod tests {
 
         registry.delete("s1").await.unwrap();
         assert_eq!(store.get("s1").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn polls_keep_the_first_copy_and_cascade() {
+        let db = Db::open(":memory:").unwrap();
+        let registry = Registry::new(db.clone());
+        registry
+            .insert(DeviceRecord::new("s1", "s1", 1))
+            .await
+            .unwrap();
+        let store = WahaSessionStore::new(db);
+        let poll = WahaPoll {
+            device_id: "s1".into(),
+            message_id: "P1".into(),
+            chat_jid: "1@g.us".into(),
+            creator_jid: "2@s.whatsapp.net".into(),
+            from_me: false,
+            secret: vec![7; 32],
+            options: r#"["a","b"]"#.into(),
+            created_at: 1,
+        };
+        store.save_poll(poll.clone()).await.unwrap();
+        store
+            .save_poll(WahaPoll {
+                secret: vec![8; 32],
+                ..poll.clone()
+            })
+            .await
+            .unwrap();
+        let got = store.poll("s1", "P1").await.unwrap().unwrap();
+        assert_eq!(got, poll);
+        assert_eq!(got.option_names(), vec!["a", "b"]);
+        registry.delete("s1").await.unwrap();
+        assert_eq!(store.poll("s1", "P1").await.unwrap(), None);
     }
 }

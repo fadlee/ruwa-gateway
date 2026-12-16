@@ -8,7 +8,8 @@ mod update;
 
 pub use download::{DownloadResponse, download};
 pub use forward::{
-    ForwardRequest, forward, is_forwardable, resolve_direct_path, validate_scheduled_forward,
+    ForwardRequest, downloadable_message, forward, is_forwardable, resolve_direct_path,
+    validate_scheduled_forward,
 };
 pub use update::{contains_link_token, update};
 

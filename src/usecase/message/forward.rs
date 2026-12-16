@@ -278,6 +278,20 @@ pub(super) fn forward_message(
     media_message(m, &refs, &mime, Some(&m.content), Some(&ci))
 }
 
+/// A stored media message as a downloadable proto (no context), `None`
+/// without media references.
+pub fn downloadable_message(m: &Message) -> Option<proto::Message> {
+    let refs = MediaRefs::stored(m);
+    if m.media_type.is_empty() || (refs.direct_path.is_empty() && refs.url.is_empty()) {
+        return None;
+    }
+    let mut mime = forward_mime(m);
+    if m.media_type == "ptt" && mime == "audio/ogg" {
+        mime = "audio/ogg; codecs=opus".into();
+    }
+    media_message(m, &refs, &mime, None, None).ok()
+}
+
 /// Download a stored message's media (GOWA `ExtractMedia`), returning the
 /// bytes and MIME type. Expired media is not re-requested from the phone yet.
 pub(super) async fn download_stored(client: &Client, m: &Message) -> ApiResult<(Vec<u8>, String)> {

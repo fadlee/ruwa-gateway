@@ -49,6 +49,17 @@ impl WahaError {
         Self::http(StatusCode::UNPROCESSABLE_ENTITY, message)
     }
 
+    /// `NotImplementedByEngineError`: what the GOWS engine does not offer.
+    pub fn not_implemented() -> Self {
+        Self::http(
+            StatusCode::NOT_IMPLEMENTED,
+            format!(
+                "The method is not implemented by '{}' engine. Check the docs and try another engine: https://waha.devlike.pro/",
+                super::ENGINE
+            ),
+        )
+    }
+
     pub fn unauthorized() -> Self {
         Self::object(
             StatusCode::UNAUTHORIZED,

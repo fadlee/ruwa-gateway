@@ -44,7 +44,7 @@ pub(super) fn non_blank(value: &str) -> Option<&str> {
 /// Person contacts keyed without device part, sorted by JID: phone-number and
 /// LID keys only, no bots; of keys differing in the device part the bare key
 /// wins, else the lowest device.
-pub(super) fn person_contacts(contacts: &[Contact]) -> Vec<(String, &Contact)> {
+pub fn person_contacts(contacts: &[Contact]) -> Vec<(String, &Contact)> {
     let mut chosen: std::collections::BTreeMap<String, (u16, &Contact)> = Default::default();
     for contact in contacts {
         let Ok(parsed) = contact.jid.parse::<Jid>() else {

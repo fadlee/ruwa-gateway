@@ -28,7 +28,7 @@ use crate::{
 
 pub(super) const MAX_NAME_CHARS: usize = 25;
 /// Groups per batch metadata IQ (well under the SDK's 10,000 cap).
-pub(super) const BATCH_LIMIT: usize = 200;
+pub const BATCH_LIMIT: usize = 200;
 
 /// Fiber binds `locked=true` from JSON and `locked=1|t|true` from forms.
 fn lenient_bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {

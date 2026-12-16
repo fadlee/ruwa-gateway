@@ -439,6 +439,88 @@ const FILE_SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERI
     .remove(b'.')
     .remove(b'-');
 
+/// A stored message as `WAMessage` (history endpoints). The store keeps no
+/// full proto: `body` is the stored text, `location`/`vCards` are absent,
+/// `replyTo` carries only the quoted id and author. `ack` is the latest
+/// receipt seen for own messages (`SERVER` when none), `DEVICE` for others.
+pub fn stored_wa_message(
+    row: &crate::storage::chat::Message,
+    me: Option<&str>,
+    ack: Option<i64>,
+) -> Map<String, Value> {
+    let chat = row.chat_jid.as_str();
+    let is_group = ids::has_participant(chat);
+    let sender = if row.is_from_me && !is_group {
+        me.unwrap_or(&row.sender)
+    } else {
+        &row.sender
+    };
+    let ack = if row.is_from_me {
+        ack.unwrap_or(ACK_SERVER)
+    } else {
+        ACK_DEVICE
+    };
+    let participant = is_group.then(|| ids::to_cus(sender));
+    let has_media = !row.media_type.is_empty() && row.media_type != "call";
+    let reply_to = serde_json::from_str::<Value>(&row.context_metadata)
+        .ok()
+        .and_then(|v| {
+            let id = v.get("replied_to_id")?.as_str()?.to_owned();
+            let participant = v
+                .get("replied_to_sender")
+                .and_then(Value::as_str)
+                .map(ids::to_cus);
+            Some(json!({
+                "id": id,
+                "participant": participant,
+                "body": null,
+                "hasMedia": false,
+                "media": null,
+                "_data": {},
+            }))
+        });
+    let mut out = Map::new();
+    out.insert(
+        "id".into(),
+        ids::build_message_id(chat, &row.id, row.is_from_me, is_group, sender).into(),
+    );
+    out.insert("timestamp".into(), row.timestamp.into());
+    out.insert("from".into(), ids::to_cus(chat).into());
+    out.insert("fromMe".into(), row.is_from_me.into());
+    out.insert("source".into(), Source::App.as_str().into());
+    out.insert(
+        "body".into(),
+        Some(row.content.clone()).filter(|c| !c.is_empty()).into(),
+    );
+    out.insert("to".into(), participant.clone().into());
+    out.insert("participant".into(), participant.into());
+    out.insert("hasMedia".into(), has_media.into());
+    out.insert("media".into(), Value::Null);
+    out.insert("mediaUrl".into(), Value::Null);
+    out.insert("ack".into(), ack.into());
+    out.insert("ackName".into(), ack_name(ack).into());
+    out.insert("location".into(), Value::Null);
+    out.insert("vCards".into(), Value::Null);
+    out.insert("replyTo".into(), reply_to.into());
+    out.insert("isGroupStatus".into(), false.into());
+    out.insert(
+        "_data".into(),
+        json!({
+            "Info": {
+                "Chat": chat,
+                "Sender": row.sender,
+                "IsFromMe": row.is_from_me,
+                "IsGroup": is_group,
+                "ID": row.id,
+                "Timestamp": crate::events::rfc3339(row.timestamp),
+            },
+            "MediaType": row.media_type,
+            "Filename": row.filename,
+        }),
+    );
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

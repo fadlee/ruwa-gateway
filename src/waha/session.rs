@@ -113,6 +113,11 @@ pub struct Session {
     state: StdMutex<State>,
     activity: StdMutex<Option<i64>>,
     seen: StdMutex<Distinct>,
+    pub presences: super::presence::Cache,
+    /// Profile picture URLs by chat id, kept a day (WAHA `profilePictures`).
+    pub pictures: super::cache::TtlCache<Option<String>>,
+    /// Latest ack per own message id (the chat store keeps none).
+    pub acks: super::cache::TtlCache<i64>,
 }
 
 /// WAHA `DistinctAck` / `DistinctMessages`: keys seen since the last flush
@@ -166,6 +171,23 @@ impl Session {
     }
 
     /// WAHA `MeInfo`, once paired and connected.
+    /// WAHA `getContactProfilePicture`: cached a day unless `refresh`;
+    /// `None` without a picture, when hidden, or on failure.
+    pub async fn picture(&self, chat_id: &str, refresh: bool) -> Option<String> {
+        let key = ids::to_cus(chat_id);
+        if !refresh && let Some(url) = self.pictures.get(&key) {
+            return url;
+        }
+        if chat_id.ends_with("@broadcast") {
+            return None;
+        }
+        let client = self.device.client()?;
+        let jid = crate::wa::jid::parse_jid(&ids::to_jid(chat_id)).ok()?;
+        let url = crate::usecase::user::picture_url(&client, &jid.to_non_ad()).await;
+        self.pictures.set(&key, url.clone());
+        url
+    }
+
     pub fn me(&self) -> Option<Value> {
         let client = self.device.client()?;
         let pn = client.pn()?;
@@ -310,6 +332,9 @@ impl Waha {
                 ignore,
             }),
             activity: StdMutex::new(None),
+            presences: Default::default(),
+            pictures: super::cache::TtlCache::new(Duration::from_secs(24 * 60 * 60)),
+            acks: super::cache::TtlCache::new(Duration::from_secs(7 * 24 * 60 * 60)),
             seen: StdMutex::new(Distinct {
                 keys: Default::default(),
                 flushed: std::time::Instant::now(),

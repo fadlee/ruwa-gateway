@@ -127,6 +127,15 @@ async fn fetch_avatar(
     }
 }
 
+/// Full-size picture URL of a contact or group, `None` when it has none,
+/// hides it, or the lookup fails (WAHA's `getContactProfilePicture`).
+pub async fn picture_url(client: &Client, target: &Jid) -> Option<String> {
+    match fetch_avatar(client, target, ProfilePictureType::Full, false).await {
+        Fetched::Found(pic) => Some(pic.url).filter(|u| !u.is_empty()),
+        _ => None,
+    }
+}
+
 /// `GET /user/avatar` (GOWA `Avatar`).
 pub async fn avatar(
     device: &DeviceInstance,

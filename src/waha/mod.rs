@@ -3,13 +3,17 @@
 //! id), so switching modes keeps every login.
 
 pub mod auth;
+pub mod cache;
 pub mod config;
 #[cfg(test)]
 mod contract_tests;
 pub mod error;
 pub mod events;
+pub mod groups;
 pub mod ids;
 pub mod message;
+pub mod polls;
+pub mod presence;
 pub mod routes;
 pub mod session;
 pub mod webhook;

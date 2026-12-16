@@ -4,10 +4,10 @@ mod avatar;
 mod business;
 mod contacts;
 
-pub use avatar::{AvatarQuery, avatar, change_avatar};
+pub use avatar::{AvatarQuery, avatar, change_avatar, picture_url};
 pub(crate) use business::newsletter_value;
 pub use business::{BusinessProfileQuery, ChannelView, HoursRow, business_profile, my_newsletters};
-pub use contacts::{my_contacts, my_contacts_detailed};
+pub use contacts::{my_contacts, my_contacts_detailed, person_contacts};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

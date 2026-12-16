@@ -17,14 +17,27 @@ use super::{
     auth::Auth,
     config::ApiKey,
     events::{self, ReceiptInfo},
+    groups,
     message::{self, Source},
+    polls,
     session::{self, IgnoreDefaults, Settings, Status, Waha},
 };
 use crate::{
     device::{DeviceManager, DeviceOptions, presence::PresenceOptions},
     events::IncomingMessage,
     storage::{Db, waha_session::WahaSessionStore},
-    wa::{Jid, proto, sdk::protobuf::MessageField},
+    wa::{
+        Jid, proto,
+        sdk::{
+            GroupMetadata, GroupParticipant, ParticipantType,
+            protobuf::MessageField,
+            wacore::{
+                Timestamp,
+                stanza::groups::{GroupNotificationAction, GroupParticipantInfo},
+                types::events::GroupUpdate,
+            },
+        },
+    },
     webhook::Dispatcher,
 };
 
@@ -415,6 +428,791 @@ fn golden_message_ack() {
 /// Every route `ruwa waha` serves (except `/api/files`, which WAHA serves
 /// as static files) exists in the spec with the same method.
 #[test]
+fn golden_presence_update() {
+    use super::presence::{Entry, Kind, chat_json};
+    let online = chat_json(
+        "111@s.whatsapp.net",
+        &[Entry {
+            participant: "111@c.us".into(),
+            kind: Kind::Online,
+            last_seen: Some(1686568773),
+        }],
+    );
+    assert_eq!(
+        online,
+        json!({
+            "id": "111@c.us",
+            "presences": [{"participant": "111@c.us", "lastKnownPresence": "online", "lastSeen": 1686568773}],
+        })
+    );
+    assert_schema("WAHAChatPresences", &online);
+    assert_schema("WAHAWebhookPresenceUpdate", &env("presence.update", online));
+    let typing = chat_json(
+        "1203@g.us",
+        &[Entry {
+            participant: "179@lid".into(),
+            kind: Kind::Typing,
+            last_seen: None,
+        }],
+    );
+    assert_eq!(typing["presences"][0]["lastKnownPresence"], "typing");
+    assert!(typing["presences"][0]["lastSeen"].is_null());
+    assert_schema("WAHAWebhookPresenceUpdate", &env("presence.update", typing));
+}
+
+#[test]
+fn golden_calls() {
+    let call = events::CallInfo {
+        id: "ABCDEF".into(),
+        from: "179:3@lid".into(),
+        group: None,
+        timestamp: 1700000000,
+        is_video: true,
+        is_group: false,
+    };
+    let payload = events::call_payload(&call, json!({"from": "179:3@lid"}));
+    assert_eq!(
+        payload,
+        json!({
+            "id": "ABCDEF",
+            "from": "179@lid",
+            "timestamp": 1700000000,
+            "isVideo": true,
+            "isGroup": false,
+            "_data": {"from": "179:3@lid"},
+        })
+    );
+    assert_schema("CallData", &payload);
+    for (event, schema) in [
+        ("call.received", "WAHAWebhookCallReceived"),
+        ("call.accepted", "WAHAWebhookCallAccepted"),
+        ("call.rejected", "WAHAWebhookCallRejected"),
+    ] {
+        assert_schema(schema, &env(event, payload.clone()));
+    }
+}
+
+fn poll_update(chat: &str, from_me: bool, participant: Option<&str>) -> proto::Message {
+    let mut key = proto::MessageKey::default();
+    key.remote_jid = Some(chat.into());
+    key.from_me = Some(from_me);
+    key.id = Some("POLL1".into());
+    key.participant = participant.map(str::to_owned);
+    let mut update = proto::message::PollUpdateMessage::default();
+    update.poll_creation_message_key = MessageField::some(key);
+    update.sender_timestamp_ms = Some(1_700_000_000_123);
+    let mut m = proto::Message::default();
+    m.poll_update_message = MessageField::some(update);
+    m
+}
+
+#[test]
+fn golden_poll_vote_group() {
+    // Someone votes on our poll in a group: the creation key names us as
+    // participant, so the poll id is our own.
+    let msg = incoming(
+        "120363000000000001@g.us",
+        "111@s.whatsapp.net",
+        false,
+        poll_update("120363000000000001@g.us", false, Some("999@s.whatsapp.net")),
+    );
+    let me = own("999@s.whatsapp.net");
+    let key = events::OurKey::new(
+        msg.message
+            .poll_update_message
+            .poll_creation_message_key
+            .as_option()
+            .unwrap(),
+        &me,
+        "120363000000000001@g.us",
+    );
+    let vote = polls::Vote {
+        message: &msg,
+        poll: key,
+        selected: Some(vec!["Yes".into()]),
+        timestamp_ms: 1_700_000_000_123,
+    };
+    let payload = polls::vote_payload(&vote, &me);
+    assert_eq!(
+        payload["poll"],
+        json!({
+            "id": "true_120363000000000001@g.us_POLL1_999@c.us",
+            "to": "120363000000000001@g.us",
+            "from": "999@c.us",
+            "fromMe": true,
+        })
+    );
+    assert_eq!(
+        payload["vote"],
+        json!({
+            "id": "false_120363000000000001@g.us_3EB0AAAA_111@c.us",
+            "from": "120363000000000001@g.us",
+            "fromMe": false,
+            "to": "111@c.us",
+            "participant": "111@c.us",
+            "selectedOptions": ["Yes"],
+            "timestamp": 1_700_000_000_123i64,
+        })
+    );
+    assert_schema("PollVotePayload", &payload);
+    assert_schema("WAHAWebhookPollVote", &env("poll.vote", payload.clone()));
+
+    let failed = polls::Vote {
+        selected: None,
+        ..vote
+    };
+    let payload = polls::vote_payload(&failed, &me);
+    assert_eq!(payload["vote"]["selectedOptions"], Value::Null);
+}
+
+#[test]
+fn golden_poll_vote_direct() {
+    // A contact votes on our poll in a direct chat: the key points at us
+    // (their side), the poll is ours in their chat. GOWS leaves `to` empty.
+    let msg = incoming(
+        "111@s.whatsapp.net",
+        "111@s.whatsapp.net",
+        false,
+        poll_update("999@s.whatsapp.net", false, None),
+    );
+    let me = own("999@s.whatsapp.net");
+    let key = events::OurKey::new(
+        msg.message
+            .poll_update_message
+            .poll_creation_message_key
+            .as_option()
+            .unwrap(),
+        &me,
+        "111@s.whatsapp.net",
+    );
+    let payload = polls::vote_payload(
+        &polls::Vote {
+            message: &msg,
+            poll: key,
+            selected: Some(vec![]),
+            timestamp_ms: 1,
+        },
+        &me,
+    );
+    assert_eq!(
+        payload["poll"],
+        json!({"id": "true_111@c.us_POLL1", "to": "111@c.us", "from": "999@c.us", "fromMe": true})
+    );
+    assert_eq!(payload["vote"]["id"], "false_111@c.us_3EB0AAAA");
+    assert_eq!(payload["vote"]["from"], "111@c.us");
+    assert_eq!(payload["vote"]["to"], Value::Null);
+    assert_eq!(payload["vote"]["selectedOptions"], json!([]));
+}
+
+#[test]
+fn poll_creation_and_option_hashes() {
+    let mut poll = proto::message::PollCreationMessage::default();
+    poll.name = Some("Q".into());
+    for name in ["Yes", "No"] {
+        let mut o = proto::message::poll_creation_message::Option::default();
+        o.option_name = Some(name.into());
+        poll.options.push(o);
+    }
+    let mut m = proto::Message::default();
+    m.poll_creation_message_v3 = MessageField::some(poll);
+    assert!(polls::creation(&m).is_none(), "no secret, no poll");
+    let mut info = proto::MessageContextInfo::default();
+    info.message_secret = Some(vec![1; 32]);
+    m.message_context_info = MessageField::some(info);
+    let (options, secret) = polls::creation(&m).unwrap();
+    assert_eq!(options, vec!["Yes", "No"]);
+    assert_eq!(secret, vec![1; 32]);
+
+    let options = vec!["Yes".to_owned(), "No".to_owned()];
+    let no = crate::wa::sdk::wacore::poll::compute_option_hash("No").to_vec();
+    assert_eq!(polls::names_for(&options, &[no]), vec!["No"]);
+    assert!(polls::names_for(&options, &[vec![0; 32]]).is_empty());
+}
+
+fn stored(chat: &str, sender: &str, from_me: bool) -> crate::storage::chat::Message {
+    crate::storage::chat::Message {
+        id: "3EB0BBBB".into(),
+        chat_jid: chat.into(),
+        device_id: "default".into(),
+        sender: sender.into(),
+        content: "hello".into(),
+        timestamp: 1_700_000_000,
+        is_from_me: from_me,
+        media_type: String::new(),
+        call_metadata: String::new(),
+        filename: String::new(),
+        url: String::new(),
+        direct_path: String::new(),
+        media_key: None,
+        file_sha256: None,
+        file_enc_sha256: None,
+        file_length: 0,
+        referral_metadata: String::new(),
+        context_metadata: String::new(),
+        created_at: 0,
+        updated_at: 0,
+    }
+}
+
+#[test]
+fn stored_message_shapes() {
+    let row = stored("111@s.whatsapp.net", "111@s.whatsapp.net", false);
+    let m = Value::Object(message::stored_wa_message(
+        &row,
+        Some("999@s.whatsapp.net"),
+        None,
+    ));
+    assert_eq!(m["id"], "false_111@c.us_3EB0BBBB");
+    assert_eq!(m["from"], "111@c.us");
+    assert_eq!(m["body"], "hello");
+    assert_eq!(m["ack"], 2);
+    assert_eq!(m["ackName"], "DEVICE");
+    assert_eq!(m["hasMedia"], false);
+    assert_eq!(m["source"], "app");
+    assert_schema("WAMessage", &m);
+
+    // Own message in a group, read by everyone, replying to someone.
+    let mut row = stored("120363000000000001@g.us", "999@s.whatsapp.net", true);
+    row.media_type = "image".into();
+    row.context_metadata =
+        r#"{"replied_to_id":"Q1","replied_to_sender":"111@s.whatsapp.net"}"#.into();
+    let m = Value::Object(message::stored_wa_message(
+        &row,
+        Some("999@s.whatsapp.net"),
+        Some(3),
+    ));
+    assert_eq!(m["id"], "true_120363000000000001@g.us_3EB0BBBB_999@c.us");
+    assert_eq!(m["participant"], "999@c.us");
+    assert_eq!(m["ack"], 3);
+    assert_eq!(m["ackName"], "READ");
+    assert_eq!(m["hasMedia"], true);
+    assert_eq!(m["replyTo"]["id"], "Q1");
+    assert_eq!(m["replyTo"]["participant"], "111@c.us");
+    assert_schema("WAMessage", &m);
+
+    // Own direct message: the id carries no participant.
+    let row = stored("111@s.whatsapp.net", "999@s.whatsapp.net", true);
+    let m = Value::Object(message::stored_wa_message(
+        &row,
+        Some("999@s.whatsapp.net"),
+        None,
+    ));
+    assert_eq!(m["id"], "true_111@c.us_3EB0BBBB");
+    assert_eq!(m["ackName"], "SERVER");
+}
+
+#[tokio::test]
+async fn chats_validate_first() {
+    let h = open().await;
+    for (method, path) in [
+        ("DELETE", "/api/default/chats/1@c.us"),
+        ("DELETE", "/api/default/chats/1@c.us/messages"),
+    ] {
+        let (status, _) = call(&h.app, method, path, None).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{method} {path}");
+    }
+    for (method, path, body, message) in [
+        (
+            "GET",
+            "/api/default/chats?sortBy=age",
+            None,
+            json!(["sortBy must be one of the following values: conversationTimestamp, id, name"]),
+        ),
+        (
+            "GET",
+            "/api/default/chats?sortOrder=up",
+            None,
+            json!(["sortOrder must be one of the following values: desc, asc"]),
+        ),
+        (
+            "GET",
+            "/api/default/chats?limit=x",
+            None,
+            json!(["limit must be a number conforming to the specified constraints"]),
+        ),
+        (
+            "GET",
+            "/api/default/chats/1@c.us/messages?filter.ack=SEEN",
+            None,
+            json!([
+                "filter.ack must be one of the following values: ERROR, PENDING, SERVER, DEVICE, READ, PLAYED"
+            ]),
+        ),
+        (
+            "GET",
+            "/api/default/chats/1@c.us/messages?downloadMedia=maybe",
+            None,
+            json!(["downloadMedia must be a boolean value"]),
+        ),
+        (
+            "GET",
+            "/api/messages?session=default",
+            None,
+            json!(["chatId should not be empty"]),
+        ),
+        (
+            "POST",
+            "/api/default/chats/overview",
+            Some(json!({})),
+            json!(["pagination should not be empty"]),
+        ),
+        (
+            "PUT",
+            "/api/default/chats/1@c.us/messages/true_1@c.us_AAA",
+            Some(json!({})),
+            json!(["text should not be empty"]),
+        ),
+        (
+            "POST",
+            "/api/default/chats/1@c.us/messages/true_1@c.us_AAA/pin",
+            Some(json!({})),
+            json!(["duration should not be empty"]),
+        ),
+        (
+            "POST",
+            "/api/sendPollVote",
+            Some(json!({"chatId": "1@c.us"})),
+            json!([
+                "pollMessageId should not be empty",
+                "votes should not be empty"
+            ]),
+        ),
+    ] {
+        let (status, got) = call(&h.app, method, path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {got}");
+        assert_eq!(got["message"], message, "{method} {path}");
+    }
+    for (method, path, body) in [
+        ("GET", "/api/default/chats", None),
+        ("GET", "/api/default/chats/overview", None),
+        (
+            "POST",
+            "/api/default/chats/overview",
+            Some(json!({"pagination": {"limit": 1}})),
+        ),
+        ("GET", "/api/default/chats/1@c.us/picture", None),
+        ("GET", "/api/default/chats/1@c.us/messages", None),
+        ("GET", "/api/messages?chatId=1@c.us", None),
+        ("POST", "/api/default/chats/1@c.us/messages/read", None),
+        (
+            "GET",
+            "/api/default/chats/1@c.us/messages/true_1@c.us_AAA",
+            None,
+        ),
+        (
+            "DELETE",
+            "/api/default/chats/1@c.us/messages/true_1@c.us_AAA",
+            None,
+        ),
+        (
+            "PUT",
+            "/api/default/chats/1@c.us/messages/true_1@c.us_AAA",
+            Some(json!({"text": "x"})),
+        ),
+        (
+            "POST",
+            "/api/default/chats/1@c.us/messages/true_1@c.us_AAA/pin",
+            Some(json!({"duration": 86400})),
+        ),
+        (
+            "POST",
+            "/api/default/chats/1@c.us/messages/true_1@c.us_AAA/unpin",
+            None,
+        ),
+        ("POST", "/api/default/chats/1@c.us/archive", None),
+        ("POST", "/api/default/chats/1@c.us/unarchive", None),
+        ("POST", "/api/default/chats/1@c.us/unread", None),
+        (
+            "POST",
+            "/api/sendPollVote",
+            Some(json!({"chatId": "1@c.us", "pollMessageId": "true_1@c.us_AAA", "votes": []})),
+        ),
+    ] {
+        let (status, got) = call(&h.app, method, path, body).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{method} {path}: {got}"
+        );
+    }
+}
+
+fn group_update(action: GroupNotificationAction, by: Option<&str>) -> GroupUpdate {
+    GroupUpdate::builder()
+        .group_jid(Jid::from_str("120363000000000001@g.us").unwrap())
+        .timestamp(Timestamp::from_secs(1_700_000_000).unwrap())
+        .is_lid_addressing_mode(true)
+        .maybe_participant(by.map(|j| Jid::from_str(j).unwrap()))
+        .action(Box::new(action))
+        .build()
+}
+
+fn member(jid: &str, pn: Option<&str>) -> GroupParticipantInfo {
+    GroupParticipantInfo::builder()
+        .jid(Jid::from_str(jid).unwrap())
+        .maybe_phone_number(pn.map(|j| Jid::from_str(j).unwrap()))
+        .build()
+}
+
+fn group_events(update: &GroupUpdate) -> groups::Derived {
+    let me = own("999@s.whatsapp.net");
+    groups::derived(update, 1_700_000_000_000, |j| me.is(&j.to_string()))
+}
+
+#[test]
+fn golden_group_v2_participants_and_leave() {
+    let update = group_update(
+        GroupNotificationAction::add()
+            .participants(vec![member("179@lid", Some("111@s.whatsapp.net"))])
+            .build(),
+        None,
+    );
+    let d = group_events(&update);
+    assert!(!d.joined);
+    assert_eq!(d.events.len(), 1);
+    let (event, payload) = &d.events[0];
+    assert_eq!(*event, "group.v2.participants");
+    assert_eq!(payload["type"], "join");
+    assert_eq!(payload["group"], json!({"id": "120363000000000001@g.us"}));
+    assert_eq!(
+        payload["participants"],
+        json!([{"id": "179@lid", "pn": "111@c.us", "role": "participant"}])
+    );
+    assert_schema("GroupV2ParticipantsEvent", payload);
+    assert_schema("WebhookGroupV2Participants", &env(event, payload.clone()));
+
+    // We were removed: participants (leave) and group.v2.leave.
+    let update = group_update(
+        GroupNotificationAction::remove()
+            .participants(vec![member("999@s.whatsapp.net", None)])
+            .build(),
+        Some("111@s.whatsapp.net"),
+    );
+    let d = group_events(&update);
+    let names: Vec<&str> = d.events.iter().map(|(e, _)| *e).collect();
+    assert_eq!(names, ["group.v2.participants", "group.v2.leave"]);
+    assert_eq!(d.events[0].1["participants"][0]["role"], "left");
+    assert_eq!(d.events[0].1["participants"][0]["pn"], "999@c.us");
+    assert_schema("GroupV2LeaveEvent", &d.events[1].1);
+    assert_schema(
+        "WebhookGroupV2Leave",
+        &env("group.v2.leave", d.events[1].1.clone()),
+    );
+
+    for (action, kind, role) in [
+        (
+            GroupNotificationAction::promote()
+                .participants(vec![member("179@lid", None)])
+                .build(),
+            "promote",
+            "admin",
+        ),
+        (
+            GroupNotificationAction::demote()
+                .participants(vec![member("179@lid", None)])
+                .build(),
+            "demote",
+            "participant",
+        ),
+    ] {
+        let d = group_events(&group_update(action, None));
+        assert_eq!(d.events[0].1["type"], kind);
+        assert_eq!(d.events[0].1["participants"][0]["role"], role);
+        assert_eq!(d.events[0].1["participants"][0]["pn"], Value::Null);
+    }
+
+    // We were added: the caller fetches the group for group.v2.join.
+    let d = group_events(&group_update(
+        GroupNotificationAction::add()
+            .participants(vec![member("999@s.whatsapp.net", None)])
+            .build(),
+        None,
+    ));
+    assert!(d.joined);
+}
+
+#[test]
+fn golden_group_v2_update_and_join_requests() {
+    for (action, group) in [
+        (
+            GroupNotificationAction::subject()
+                .subject("New".into())
+                .build(),
+            json!({"id": "120363000000000001@g.us", "subject": "New"}),
+        ),
+        (
+            GroupNotificationAction::description()
+                .id("D1".into())
+                .description("About".into())
+                .build(),
+            json!({"id": "120363000000000001@g.us", "description": "About"}),
+        ),
+        (
+            GroupNotificationAction::Announce,
+            json!({"id": "120363000000000001@g.us", "membersCanSendMessages": false}),
+        ),
+        (
+            GroupNotificationAction::membership_approval_mode()
+                .enabled(true)
+                .build(),
+            json!({"id": "120363000000000001@g.us", "newMembersApprovalRequired": true}),
+        ),
+        (
+            GroupNotificationAction::invite().code("AbC".into()).build(),
+            json!({"id": "120363000000000001@g.us", "invite": "https://chat.whatsapp.com/AbC"}),
+        ),
+    ] {
+        let d = group_events(&group_update(action, None));
+        assert_eq!(d.events.len(), 1);
+        let (event, payload) = &d.events[0];
+        assert_eq!(*event, "group.v2.update");
+        assert_eq!(payload["group"], group);
+        assert_eq!(payload["timestamp"], 1_700_000_000_000i64);
+        assert_schema("GroupV2UpdateEvent", payload);
+        assert_schema("WebhookGroupV2Update", &env(event, payload.clone()));
+    }
+    // Locking info changes nothing GroupInfo carries.
+    assert!(
+        group_events(&group_update(
+            GroupNotificationAction::locked().build(),
+            None
+        ))
+        .events
+        .is_empty()
+    );
+
+    let d = group_events(&group_update(
+        GroupNotificationAction::created_membership_requests()
+            .request_method(Default::default())
+            .requests(vec![member("179@lid", Some("111@s.whatsapp.net"))])
+            .build(),
+        None,
+    ));
+    let (event, payload) = &d.events[0];
+    assert_eq!(*event, "group.v2.participants.join-request");
+    assert_eq!(payload["action"], "created");
+    assert_eq!(payload["requesterId"], "179@lid");
+    assert_eq!(payload["requesterPn"], "111@c.us");
+    assert_eq!(payload["requestMethod"], "invite_link");
+    assert_schema("GroupV2ParticipantsJoinRequestEvent", payload);
+    assert_schema(
+        "WebhookGroupV2ParticipantsJoinRequest",
+        &env(event, payload.clone()),
+    );
+
+    // One wire change, two meanings: by the requester (revoked) or not.
+    let requester = Jid::from_str("179@lid").unwrap();
+    for (by, action) in [(Some("179@lid"), "revoked"), (Some("222@lid"), "rejected")] {
+        let d = group_events(&group_update(
+            GroupNotificationAction::revoked_membership_requests()
+                .participants(vec![requester.clone()])
+                .build(),
+            by,
+        ));
+        assert_eq!(d.events[0].1["action"], action);
+    }
+}
+
+#[test]
+fn golden_group_v2_join_and_shapes() {
+    let mut meta = GroupMetadata::new(Jid::from_str("120363000000000001@g.us").unwrap());
+    meta.subject = Some("Tes".into());
+    meta.is_announcement = true;
+    let mut admin = GroupParticipant::new(Jid::from_str("179@lid").unwrap());
+    admin.phone_number = Some(Jid::from_str("111@s.whatsapp.net").unwrap());
+    admin.participant_type = ParticipantType::SuperAdmin;
+    meta.participants = vec![
+        admin,
+        GroupParticipant::new(Jid::from_str("180@lid").unwrap()),
+    ];
+
+    let payload = groups::join_payload(&meta, 1_700_000_000_000, json!({}));
+    assert_eq!(
+        payload["group"],
+        json!({
+            "id": "120363000000000001@g.us",
+            "subject": "Tes",
+            "description": "",
+            "participants": [
+                {"id": "179@lid", "pn": "111@c.us", "role": "superadmin"},
+                {"id": "180@lid", "pn": null, "role": "participant"},
+            ],
+            "membersCanAddNewMember": false,
+            "membersCanSendMessages": false,
+            "newMembersApprovalRequired": false,
+        })
+    );
+    assert_schema("GroupV2JoinEvent", &payload);
+    assert_schema("WebhookGroupV2Join", &env("group.v2.join", payload));
+
+    let info = groups::group_info(&meta);
+    assert_eq!(info["JID"], "120363000000000001@g.us");
+    assert_eq!(info["Name"], "Tes");
+    assert_eq!(info["IsAnnounce"], true);
+    assert_eq!(info["Participants"][0]["JID"], "179@lid");
+    assert_eq!(info["Participants"][0]["LID"], "179@lid");
+    assert_eq!(info["Participants"][0]["PhoneNumber"], "111@s.whatsapp.net");
+    assert_eq!(info["Participants"][0]["IsAdmin"], true);
+    assert_eq!(info["Participants"][0]["IsSuperAdmin"], true);
+    assert_eq!(info["GroupCreated"], "0001-01-01T00:00:00Z");
+
+    assert_eq!(
+        groups::participant_tag(&meta, "179@lid"),
+        json!({"id": "179@lid", "tag": null, "timestamp": null})
+    );
+}
+
+#[test]
+fn golden_group_v2_participants_tag() {
+    let mut pm = proto::message::ProtocolMessage::default();
+    pm.r#type = Some(proto::message::protocol_message::Type::GroupMemberLabelChange);
+    let mut label = proto::MemberLabel::default();
+    label.label = Some("Bendahara".into());
+    pm.member_label = MessageField::some(label);
+    let mut m = proto::Message::default();
+    m.protocol_message = MessageField::some(pm);
+    let mut msg = incoming("120363000000000001@g.us", "179@lid", false, m);
+    msg.sender_alt = Some(Jid::from_str("111@s.whatsapp.net").unwrap());
+    let events = events::derived_events(&msg, Source::App, &own("999@s.whatsapp.net"));
+    let (event, payload) = events
+        .iter()
+        .find(|(e, _)| *e == "group.v2.participants.tag")
+        .unwrap();
+    assert_eq!(payload["group"], json!({"id": "120363000000000001@g.us"}));
+    assert_eq!(
+        payload["participant"],
+        json!({"id": "179@lid", "pn": "111@c.us"})
+    );
+    assert_eq!(payload["tag"], "Bendahara");
+    assert_eq!(payload["timestamp"], 1_700_000_000);
+    assert_schema("GroupV2ParticipantsTagEvent", payload);
+    assert_schema(
+        "WebhookGroupV2ParticipantsTag",
+        &env(event, payload.clone()),
+    );
+}
+
+#[tokio::test]
+async fn groups_validate_first() {
+    let h = open().await;
+    let (status, _) = call(&h.app, "DELETE", "/api/default/groups/1@g.us", None).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    let g = "/api/default/groups/1@g.us";
+    for (method, path, body, message) in [
+        (
+            "POST",
+            "/api/default/groups".to_owned(),
+            Some(json!({})),
+            json!([
+                "name should not be empty",
+                "participants should not be empty"
+            ]),
+        ),
+        (
+            "GET",
+            "/api/default/groups?sortBy=age".to_owned(),
+            None,
+            json!(["sortBy must be one of the following values: id, subject"]),
+        ),
+        (
+            "GET",
+            "/api/default/groups?exclude=x".to_owned(),
+            None,
+            json!(["each value in exclude must be one of the following values: , participants"]),
+        ),
+        (
+            "GET",
+            "/api/default/groups/join-info".to_owned(),
+            None,
+            json!(["code should not be empty"]),
+        ),
+        (
+            "POST",
+            "/api/default/groups/join".to_owned(),
+            Some(json!({})),
+            json!(["code should not be empty"]),
+        ),
+        (
+            "PUT",
+            format!("{g}/settings/security/info-admin-only"),
+            Some(json!({})),
+            json!([
+                "adminsOnly should not be empty",
+                "adminsOnly must be a boolean value"
+            ]),
+        ),
+        (
+            "PUT",
+            format!("{g}/settings/security/member-add-mode"),
+            Some(json!({"membersCanAddNewMember": "yes"})),
+            json!(["membersCanAddNewMember must be a boolean value"]),
+        ),
+        (
+            "POST",
+            format!("{g}/participants/add"),
+            Some(json!({})),
+            json!(["participants should not be empty"]),
+        ),
+        (
+            "PUT",
+            format!("{g}/picture"),
+            Some(json!({})),
+            json!(["file should not be empty"]),
+        ),
+        (
+            "PUT",
+            format!("{g}/subject"),
+            Some(json!({})),
+            json!(["subject must be a string"]),
+        ),
+    ] {
+        let (status, got) = call(&h.app, method, &path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {got}");
+        assert_eq!(got["message"], message, "{method} {path}");
+    }
+    for (method, path, body) in [
+        ("GET", "/api/default/groups".to_owned(), None),
+        ("GET", "/api/default/groups/count".to_owned(), None),
+        ("POST", "/api/default/groups/refresh".to_owned(), None),
+        ("GET", g.to_owned(), None),
+        ("POST", format!("{g}/leave"), None),
+        ("GET", format!("{g}/picture"), None),
+        (
+            "GET",
+            format!("{g}/settings/security/messages-admin-only"),
+            None,
+        ),
+        (
+            "PUT",
+            format!("{g}/settings/security/membership-approval"),
+            Some(json!({"newMembersApprovalRequired": true})),
+        ),
+        ("GET", format!("{g}/participants/join-requests"), None),
+        ("GET", format!("{g}/invite-code"), None),
+        ("GET", format!("{g}/participants"), None),
+        ("GET", format!("{g}/participants/v2"), None),
+        ("GET", format!("{g}/participants/v2/tags/my"), None),
+        (
+            "PUT",
+            format!("{g}/participants/v2/tags/my"),
+            Some(json!({"tag": "x"})),
+        ),
+        (
+            "POST",
+            format!("{g}/admin/promote"),
+            Some(json!({"participants": [{"id": "1@c.us"}]})),
+        ),
+    ] {
+        let (status, got) = call(&h.app, method, &path, body).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{method} {path}: {got}"
+        );
+    }
+}
+
+#[test]
 fn routes_exist_in_spec() {
     let routes = [
         ("get", "/ping"),
@@ -451,6 +1249,140 @@ fn routes_exist_in_spec() {
         ("put", "/api/reaction"),
         ("get", "/api/contacts/check-exists"),
         ("get", "/api/checkNumberStatus"),
+        ("get", "/api/{session}/profile"),
+        ("put", "/api/{session}/profile/name"),
+        ("put", "/api/{session}/profile/status"),
+        ("put", "/api/{session}/profile/picture"),
+        ("delete", "/api/{session}/profile/picture"),
+        ("post", "/api/{session}/presence"),
+        ("get", "/api/{session}/presence"),
+        ("get", "/api/{session}/presence/{chatId}"),
+        ("post", "/api/{session}/presence/{chatId}/subscribe"),
+        ("post", "/api/{session}/calls/reject"),
+        ("post", "/api/sendSticker"),
+        ("post", "/api/send/link-custom-preview"),
+        ("post", "/api/forwardMessage"),
+        ("put", "/api/star"),
+        ("post", "/api/reply"),
+        ("post", "/api/sendLinkPreview"),
+        ("post", "/api/send/buttons/reply"),
+        ("get", "/api/{session}/new-message-id"),
+        ("get", "/api/contacts/all"),
+        ("get", "/api/contacts"),
+        ("get", "/api/contacts/about"),
+        ("get", "/api/contacts/profile-picture"),
+        ("post", "/api/contacts/block"),
+        ("post", "/api/contacts/unblock"),
+        ("get", "/api/{session}/contacts/{id}"),
+        ("put", "/api/{session}/contacts/{chatId}"),
+        ("post", "/api/sendPollVote"),
+        ("get", "/api/{session}/chats"),
+        ("get", "/api/{session}/chats/overview"),
+        ("post", "/api/{session}/chats/overview"),
+        ("delete", "/api/{session}/chats/{chatId}"),
+        ("get", "/api/{session}/chats/{chatId}/picture"),
+        ("get", "/api/{session}/chats/{chatId}/messages"),
+        ("delete", "/api/{session}/chats/{chatId}/messages"),
+        ("post", "/api/{session}/chats/{chatId}/messages/read"),
+        ("get", "/api/{session}/chats/{chatId}/messages/{messageId}"),
+        (
+            "delete",
+            "/api/{session}/chats/{chatId}/messages/{messageId}",
+        ),
+        ("put", "/api/{session}/chats/{chatId}/messages/{messageId}"),
+        (
+            "post",
+            "/api/{session}/chats/{chatId}/messages/{messageId}/pin",
+        ),
+        (
+            "post",
+            "/api/{session}/chats/{chatId}/messages/{messageId}/unpin",
+        ),
+        ("post", "/api/{session}/chats/{chatId}/archive"),
+        ("post", "/api/{session}/chats/{chatId}/unarchive"),
+        ("post", "/api/{session}/chats/{chatId}/unread"),
+        ("get", "/api/messages"),
+        ("post", "/api/{session}/groups"),
+        ("get", "/api/{session}/groups"),
+        ("get", "/api/{session}/groups/join-info"),
+        ("post", "/api/{session}/groups/join"),
+        ("get", "/api/{session}/groups/count"),
+        ("post", "/api/{session}/groups/refresh"),
+        ("get", "/api/{session}/groups/{id}"),
+        ("delete", "/api/{session}/groups/{id}"),
+        ("post", "/api/{session}/groups/{id}/leave"),
+        ("get", "/api/{session}/groups/{id}/picture"),
+        ("put", "/api/{session}/groups/{id}/picture"),
+        ("delete", "/api/{session}/groups/{id}/picture"),
+        ("put", "/api/{session}/groups/{id}/description"),
+        ("put", "/api/{session}/groups/{id}/subject"),
+        (
+            "put",
+            "/api/{session}/groups/{id}/settings/security/info-admin-only",
+        ),
+        (
+            "get",
+            "/api/{session}/groups/{id}/settings/security/info-admin-only",
+        ),
+        (
+            "put",
+            "/api/{session}/groups/{id}/settings/security/messages-admin-only",
+        ),
+        (
+            "get",
+            "/api/{session}/groups/{id}/settings/security/messages-admin-only",
+        ),
+        (
+            "put",
+            "/api/{session}/groups/{id}/settings/security/member-add-mode",
+        ),
+        (
+            "get",
+            "/api/{session}/groups/{id}/settings/security/member-add-mode",
+        ),
+        (
+            "put",
+            "/api/{session}/groups/{id}/settings/security/member-share-history-mode",
+        ),
+        (
+            "get",
+            "/api/{session}/groups/{id}/settings/security/member-share-history-mode",
+        ),
+        (
+            "put",
+            "/api/{session}/groups/{id}/settings/security/membership-approval",
+        ),
+        (
+            "get",
+            "/api/{session}/groups/{id}/settings/security/membership-approval",
+        ),
+        (
+            "get",
+            "/api/{session}/groups/{id}/participants/join-requests",
+        ),
+        (
+            "post",
+            "/api/{session}/groups/{id}/participants/join-requests/approve",
+        ),
+        (
+            "post",
+            "/api/{session}/groups/{id}/participants/join-requests/reject",
+        ),
+        ("get", "/api/{session}/groups/{id}/invite-code"),
+        ("post", "/api/{session}/groups/{id}/invite-code/revoke"),
+        ("get", "/api/{session}/groups/{id}/participants"),
+        ("get", "/api/{session}/groups/{id}/participants/v2"),
+        ("get", "/api/{session}/groups/{id}/participants/v2/tags"),
+        ("get", "/api/{session}/groups/{id}/participants/v2/tags/my"),
+        ("put", "/api/{session}/groups/{id}/participants/v2/tags/my"),
+        (
+            "get",
+            "/api/{session}/groups/{id}/participants/v2/tags/{participantId}",
+        ),
+        ("post", "/api/{session}/groups/{id}/participants/add"),
+        ("post", "/api/{session}/groups/{id}/participants/remove"),
+        ("post", "/api/{session}/groups/{id}/admin/promote"),
+        ("post", "/api/{session}/groups/{id}/admin/demote"),
     ];
     for (method, path) in routes {
         assert!(
@@ -773,6 +1705,167 @@ async fn sending_needs_a_working_session() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn profile_presence_calls_validate_first() {
+    let h = open().await;
+    // WAHA checks the body before the session.
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/api/default/presence",
+        Some(json!({"presence": "online", "chatId": "111@c.us"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"detail": "'online' presence works on the global scope and doesn't require 'chatId' field."})
+    );
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/api/default/presence",
+        Some(json!({"presence": "typing"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body,
+        json!({"detail": "'typing' presence requires 'chatId' field."})
+    );
+    let (status, _) = call(
+        &h.app,
+        "POST",
+        "/api/default/presence",
+        Some(json!({"presence": "away"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = call(&h.app, "POST", "/api/default/calls/reject", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["message"],
+        json!(["from should not be empty", "id should not be empty"])
+    );
+    let (status, body) = call(&h.app, "PUT", "/api/default/profile/name", Some(json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["message"], json!(["name should not be empty"]));
+
+    for (method, path, body) in [
+        ("GET", "/api/default/profile", None),
+        (
+            "PUT",
+            "/api/default/profile/status",
+            Some(json!({"status": "hi"})),
+        ),
+        ("DELETE", "/api/default/profile/picture", None),
+        ("GET", "/api/default/presence", None),
+        ("GET", "/api/default/presence/111@c.us", None),
+        ("POST", "/api/default/presence/111@c.us/subscribe", None),
+    ] {
+        let (status, body) = call(&h.app, method, path, body).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{method} {path}: {body}"
+        );
+    }
+}
+
+#[test]
+fn contact_shape() {
+    use crate::storage::chat::Contact;
+    let c = Contact {
+        jid: "111@s.whatsapp.net".into(),
+        first_name: "Ann".into(),
+        full_name: "Ann Lee".into(),
+        push_name: "annie".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        super::routes::contacts::contact_json("111@s.whatsapp.net", Some(&c)),
+        json!({"id": "111@c.us", "name": "Ann Lee", "pushname": "annie"})
+    );
+    assert_eq!(
+        super::routes::contacts::contact_json("179@lid", None),
+        json!({"id": "179@lid", "name": null, "pushname": null})
+    );
+}
+
+#[tokio::test]
+async fn chatting_extras_and_contacts_validate_first() {
+    let h = open().await;
+    for path in ["/api/sendLinkPreview", "/api/send/buttons/reply"] {
+        let (status, body) = call(&h.app, "POST", path, Some(json!({}))).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");
+        assert_eq!(body["statusCode"], 501);
+        assert_eq!(body["error"], "Not Implemented");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("The method is not implemented by 'GOWS' engine.")
+        );
+    }
+    for (method, path, body, missing) in [
+        (
+            "POST",
+            "/api/forwardMessage",
+            json!({}),
+            json!([
+                "chatId should not be empty",
+                "messageId should not be empty"
+            ]),
+        ),
+        (
+            "PUT",
+            "/api/star",
+            json!({"chatId": "1@c.us"}),
+            json!(["messageId should not be empty", "star should not be empty"]),
+        ),
+        (
+            "POST",
+            "/api/send/link-custom-preview",
+            json!({"chatId": "1@c.us", "text": "x"}),
+            json!(["preview should not be empty"]),
+        ),
+        (
+            "POST",
+            "/api/contacts/block",
+            json!({}),
+            json!(["contactId should not be empty"]),
+        ),
+        (
+            "PUT",
+            "/api/default/contacts/1@c.us",
+            json!({"firstName": "A"}),
+            json!(["lastName should not be empty"]),
+        ),
+    ] {
+        let (status, got) = call(&h.app, method, path, Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {got}");
+        assert_eq!(got["message"], missing, "{method} {path}");
+    }
+    let (status, _) = call(&h.app, "GET", "/api/contacts/all?sortBy=age", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(&h.app, "GET", "/api/contacts?session=default", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for (method, path) in [
+        ("GET", "/api/default/new-message-id"),
+        ("GET", "/api/contacts/all"),
+        ("GET", "/api/contacts?contactId=1@c.us"),
+        ("GET", "/api/contacts/profile-picture?contactId=1@c.us"),
+        ("GET", "/api/default/contacts/1@c.us"),
+    ] {
+        let (status, body) = call(&h.app, method, path, None).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{method} {path}: {body}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

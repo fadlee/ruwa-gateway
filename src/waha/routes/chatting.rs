@@ -48,6 +48,18 @@ pub fn routes() -> Router<Arc<Waha>> {
         .route("/api/sendLocation", post(send_location))
         .route("/api/sendContactVcard", post(send_contacts))
         .route("/api/sendPoll", post(send_poll))
+        .route("/api/sendPollVote", post(send_poll_vote))
+        .route("/api/sendSticker", post(send_sticker))
+        .route(
+            "/api/send/link-custom-preview",
+            post(send_link_custom_preview),
+        )
+        .route("/api/forwardMessage", post(forward_message))
+        .route("/api/star", put(star))
+        .route("/api/reply", post(send_text))
+        .route("/api/sendLinkPreview", post(not_implemented))
+        .route("/api/send/buttons/reply", post(not_implemented))
+        .route("/api/{session}/new-message-id", get(new_message_id))
         .route("/api/sendSeen", post(send_seen))
         .route("/api/startTyping", post(start_typing))
         .route("/api/stopTyping", post(stop_typing))
@@ -164,7 +176,7 @@ async fn send_text_get(State(waha): St, Query(q): Query<TextQuery>) -> WahaResul
 /// `RemoteFile` (`url`) or `BinaryFile` (`data`, base64).
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-struct FileInput {
+pub(super) struct FileInput {
     mimetype: Option<String>,
     filename: Option<String>,
     url: Option<String>,
@@ -173,7 +185,18 @@ struct FileInput {
 
 impl FileInput {
     /// `(upload, url)` as the GOWA usecases take them.
-    fn split(self) -> WahaResult<(Option<Upload>, Option<String>)> {
+    /// The file's bytes, downloading `url` (at most `max` bytes).
+    pub(super) async fn load(self, max: usize) -> WahaResult<Upload> {
+        match self.split()? {
+            (Some(upload), _) => Ok(upload),
+            (None, Some(url)) => crate::media::fetch::download(&url, max)
+                .await
+                .map_err(|e| WahaError::bad_request(format!("file.url: {e}"))),
+            (None, None) => Err(WahaError::bad_request("file.url or file.data is required")),
+        }
+    }
+
+    pub(super) fn split(self) -> WahaResult<(Option<Upload>, Option<String>)> {
         if let Some(data) = self.data.filter(|d| !d.is_empty()) {
             let payload = data
                 .split_once(";base64,")
@@ -747,4 +770,230 @@ async fn check_number_status(
     Query(q): Query<CheckQuery>,
 ) -> WahaResult<Json<Value>> {
     check(&waha, q).await
+}
+
+/// What the GOWS engine answers 501 for.
+async fn not_implemented() -> WahaError {
+    WahaError::not_implemented()
+}
+
+async fn send_sticker(State(waha): St, Body(req): Body<MediaRequest>) -> WahaResult<Json<Value>> {
+    let p = req.prepare(&waha).await?;
+    let res = gowa::sticker::send_sticker(
+        &p.session.device,
+        gowa::sticker::StickerRequest {
+            phone: p.phone,
+            reply_message_id: p.reply,
+            sticker_url: p.url,
+            ..Default::default()
+        },
+        p.upload,
+        SETTINGS,
+    )
+    .await?;
+    Ok(sent(&p.session, &p.chat_id, &res.message_id))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct PreviewInput {
+    url: String,
+    title: String,
+    description: String,
+    image: Option<FileInput>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LinkCustomPreviewRequest {
+    session: Option<String>,
+    chat_id: String,
+    text: String,
+    #[serde(rename = "reply_to")]
+    reply_to: Option<String>,
+    link_preview_high_quality: bool,
+    preview: Option<PreviewInput>,
+}
+
+/// `POST /api/send/link-custom-preview`: text with a preview built from the
+/// given url/title/description/image (inline JPEG thumbnail).
+async fn send_link_custom_preview(
+    State(waha): St,
+    Body(req): Body<LinkCustomPreviewRequest>,
+) -> WahaResult<Json<Value>> {
+    require(&[
+        ("chatId", !req.chat_id.is_empty()),
+        ("text", !req.text.is_empty()),
+        ("preview", req.preview.is_some()),
+    ])?;
+    let preview = req.preview.unwrap_or_default();
+    require(&[
+        ("preview.url", !preview.url.is_empty()),
+        ("preview.title", !preview.title.is_empty()),
+    ])?;
+    let session = waha.working(session_name(&req.session)).await?;
+    let thumbnail = match preview.image {
+        Some(image) => {
+            let upload = image.load(crate::media::MAX_IMAGE_SIZE).await?;
+            crate::media::image::thumbnail_of(&upload.bytes)
+        }
+        None => None,
+    };
+    let mut ext = proto::message::ExtendedTextMessage::default();
+    ext.text = Some(req.text.clone());
+    ext.matched_text = Some(preview.url);
+    ext.title = Some(preview.title);
+    ext.description = Some(preview.description);
+    ext.preview_type = Some(proto::message::extended_text_message::PreviewType::None);
+    ext.jpeg_thumbnail = thumbnail;
+    let ci = reply_context(&session, &req.chat_id, req.reply_to.as_deref()).await;
+    if ci != proto::ContextInfo::default() {
+        ext.context_info = MessageField::some(ci);
+    }
+    let mut message = proto::Message::default();
+    message.extended_text_message = MessageField::some(ext);
+    deliver(&session, &req.chat_id, message, &req.text).await
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ForwardRequest {
+    session: Option<String>,
+    chat_id: String,
+    message_id: String,
+}
+
+/// `POST /api/forwardMessage`: the short id is enough; the message must be
+/// in this session's store.
+async fn forward_message(
+    State(waha): St,
+    Body(req): Body<ForwardRequest>,
+) -> WahaResult<Json<Value>> {
+    require(&[
+        ("chatId", !req.chat_id.is_empty()),
+        ("messageId", !req.message_id.is_empty()),
+    ])?;
+    let key = ids::parse_message_id(&req.message_id, true).map_err(WahaError::bad_request)?;
+    let session = waha.working(session_name(&req.session)).await?;
+    let stored = session
+        .device
+        .chats()
+        .get_message(&session.device.storage_partition(), &key.id)
+        .await
+        .map_err(WahaError::internal)?;
+    if stored.is_none() {
+        return Err(WahaError::unprocessable(format!(
+            "Message with id '{}' not found",
+            req.message_id
+        )));
+    }
+    let res = crate::usecase::message::forward(
+        &session.device,
+        &key.id,
+        crate::usecase::message::ForwardRequest {
+            message_id: key.id.clone(),
+            phone: ids::to_jid(&req.chat_id),
+            ..Default::default()
+        },
+        SETTINGS.account_validation,
+    )
+    .await
+    .map_err(|e| match e.status {
+        // The engine refusing what it will not forward is an answer.
+        StatusCode::BAD_REQUEST => WahaError::unprocessable(e.message),
+        _ => WahaError::from(e),
+    })?;
+    Ok(sent(&session, &req.chat_id, &res.message_id))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct StarRequest {
+    session: Option<String>,
+    chat_id: String,
+    message_id: String,
+    star: Option<bool>,
+}
+
+/// `PUT /api/star` (GOWS answers 501; ruwa stars through app state).
+async fn star(State(waha): St, Body(req): Body<StarRequest>) -> WahaResult<Json<Value>> {
+    require(&[
+        ("chatId", !req.chat_id.is_empty()),
+        ("messageId", !req.message_id.is_empty()),
+        ("star", req.star.is_some()),
+    ])?;
+    let key = ids::parse_message_id(&req.message_id, true).map_err(WahaError::bad_request)?;
+    let session = waha.working(session_name(&req.session)).await?;
+    crate::usecase::message::star(
+        &session.device,
+        &key.id,
+        crate::usecase::message::PhoneRequest {
+            phone: ids::to_jid(&req.chat_id),
+        },
+        req.star.unwrap_or_default(),
+        SETTINGS.account_validation,
+    )
+    .await?;
+    Ok(Json(json!({})))
+}
+
+/// `GET /api/{session}/new-message-id` → `NewMessageIDResponse`.
+async fn new_message_id(
+    State(waha): St,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> WahaResult<Json<Value>> {
+    let session = waha.working(&name).await?;
+    let client = gowa::must_login(&session.device)?;
+    Ok(Json(
+        json!({"id": client.generate_message_id().to_string()}),
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct PollVoteRequest {
+    session: Option<String>,
+    chat_id: String,
+    poll_message_id: String,
+    votes: Option<Vec<String>>,
+}
+
+/// `POST /api/sendPollVote`: vote by option names on a poll this session
+/// has seen (its secret is needed to encrypt the vote).
+async fn send_poll_vote(
+    State(waha): St,
+    Body(req): Body<PollVoteRequest>,
+) -> WahaResult<Json<Value>> {
+    require(&[
+        ("chatId", !req.chat_id.is_empty()),
+        ("pollMessageId", !req.poll_message_id.is_empty()),
+        ("votes", req.votes.is_some()),
+    ])?;
+    let key = ids::parse_message_id(&req.poll_message_id, true).map_err(WahaError::bad_request)?;
+    let session = waha.working(session_name(&req.session)).await?;
+    let client = gowa::must_login(&session.device)?;
+    let poll = waha
+        .store
+        .poll(&session.name, &key.id)
+        .await
+        .map_err(WahaError::internal)?
+        .ok_or_else(|| {
+            WahaError::unprocessable(format!("Poll with id '{}' not found", req.poll_message_id))
+        })?;
+    let votes = req.votes.unwrap_or_default();
+    let options = poll.option_names();
+    if let Some(unknown) = votes.iter().find(|v| !options.contains(v)) {
+        return Err(WahaError::bad_request(format!(
+            "'{unknown}' is not an option of the poll"
+        )));
+    }
+    let chat = parse_jid(&poll.chat_jid).map_err(WahaError::bad_request)?;
+    let creator = parse_jid(&poll.creator_jid).map_err(WahaError::bad_request)?;
+    let res = client
+        .polls()
+        .vote_raw(chat, &poll.message_id, &creator, &poll.secret, &votes)
+        .await
+        .map_err(WahaError::internal)?;
+    session.touch();
+    Ok(sent(&session, &req.chat_id, res.message_id.as_str()))
 }

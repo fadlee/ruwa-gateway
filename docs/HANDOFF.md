@@ -215,6 +215,9 @@
 
 ## Log
 
+### 2026-12-17 — Rilis `v0.2.0`
+- Naik minor karena perubahan perilaku: origin guard (403 `CROSS_SITE_REQUEST_BLOCKED` untuk mutasi lintas origin dari browser) dan subcommand `rest` → `gowa` (alias tetap; `CMD` Docker berubah). Membawa 9 commit sejak `v0.1.2`: `APP_TRUSTED_ORIGINS`, upload media newsletter, `WHATSAPP_FULL_HISTORY_*`, WAHA `noweb.store.fullSync`, subcommand `gowa`, README Inggris. Commit `chore(release): v0.2.0`, tag `v0.2.0`; CI `main` hijau sebelum tag. Riwayat penuh belum diuji live (dicatat di catatan rilis).
+
 ### 2026-12-17 — Subcommand `gowa`
 - `about` CLI, deskripsi crate, dan doc `lib.rs` → "WhatsApp REST API compatible with GOWA and WAHA".
 - `Command::Rest` → `Command::Gowa` dengan alias `rest`; Dockerfile `CMD ["gowa"]`; README, SPEC, MANUAL-TEST, CLAUDE.md, komentar kode. Test `gowa_subcommand_keeps_rest_as_an_alias`.

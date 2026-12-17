@@ -282,6 +282,17 @@ fn parse_config(config: &Value, defaults: IgnoreDefaults) -> WahaResult<(Vec<Tar
     ))
 }
 
+/// `config.noweb.store.fullSync`: request the full history when the session
+/// pairs (WAHA documents it for NOWEB; ruwa honours it on its one engine).
+/// WAHA has no limits for it, so GOWA's defaults apply.
+pub fn full_sync(config: &Value) -> Option<crate::device::FullHistory> {
+    config
+        .pointer("/noweb/store/fullSync")
+        .and_then(Value::as_bool)
+        .filter(|on| *on)
+        .map(|_| crate::device::FullHistory::default())
+}
+
 /// `config.proxy` as WAHA's `ProxyConfig`, when it names a server.
 pub fn saved_proxy(config: &Value) -> Option<super::proxy::ProxyConfig> {
     let proxy = config.get("proxy").filter(|p| !p.is_null())?;
@@ -369,6 +380,7 @@ impl Waha {
         targets: Vec<Target>,
         ignore: Ignore,
     ) -> Arc<Session> {
+        device.set_full_history(full_sync(&config));
         let session = Arc::new(Session {
             name: device.id().to_owned(),
             device,
@@ -532,6 +544,7 @@ impl Waha {
             self.stop_inner(session).await;
         }
         session.device.set_proxy(&proxy).await?;
+        session.device.set_full_history(full_sync(&config));
         self.save_config(&session.name, &config).await?;
         {
             let mut state = session.state.lock().expect("session state");
@@ -830,5 +843,21 @@ mod tests {
             "socks5://h:1080"
         );
         assert!(config_proxy(&json!({"proxy": {"server": "ftp://h:1"}})).is_err());
+        assert_eq!(full_sync(&json!({})), None);
+        assert_eq!(
+            full_sync(&json!({"noweb": {"store": {"enabled": true, "fullSync": false}}})),
+            None
+        );
+        assert_eq!(
+            full_sync(&json!({"noweb": {"store": {"fullSync": "true"}}})),
+            None
+        );
+        assert_eq!(
+            full_sync(&json!({"noweb": {"store": {"enabled": true, "fullSync": true}}})),
+            Some(crate::device::FullHistory {
+                days: 3650,
+                size_mb: 10240
+            })
+        );
     }
 }

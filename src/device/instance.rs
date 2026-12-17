@@ -51,6 +51,9 @@ pub struct DeviceInstance {
     chats: ChatStore,
     webhook: StdRwLock<DeviceWebhook>,
     proxy_url: StdRwLock<String>,
+    /// Per-slot full history request (WAHA `config.noweb.store.fullSync`);
+    /// `None` falls back to the manager option (`WHATSAPP_FULL_HISTORY_*`).
+    full_history: StdRwLock<Option<super::FullHistory>>,
     handle: Mutex<Option<BotHandle>>,
     client: StdRwLock<Option<Arc<Client>>>,
     jid: StdRwLock<Option<String>>,
@@ -97,6 +100,7 @@ impl DeviceInstance {
             chats,
             webhook: StdRwLock::new(record.webhook()),
             proxy_url: StdRwLock::new(record.proxy_url.clone()),
+            full_history: StdRwLock::new(None),
             handle: Mutex::new(None),
             client: StdRwLock::new(None),
             jid: StdRwLock::new(jid),
@@ -162,6 +166,20 @@ impl DeviceInstance {
             .await?;
         *self.proxy_url.write().expect("proxy lock") = proxy_url.to_owned();
         Ok(())
+    }
+
+    /// Ask for the full history when this slot pairs next, regardless of
+    /// the manager option; `None` restores the manager option.
+    pub fn set_full_history(&self, full: Option<super::FullHistory>) {
+        *self.full_history.write().expect("full history lock") = full;
+    }
+
+    /// The full history request used when this slot pairs.
+    pub fn full_history(&self, manager: &DeviceManager) -> Option<super::FullHistory> {
+        self.full_history
+            .read()
+            .expect("full history lock")
+            .or(manager.options().full_history)
     }
 
     /// Account JID (`628...@s.whatsapp.net`), once paired.
@@ -245,7 +263,7 @@ impl DeviceInstance {
             .with_backend(store)
             .with_device_props(device_props(
                 &manager.options().os,
-                manager.options().full_history,
+                self.full_history(manager),
             ))
             .with_event_handler(Relay::new(Arc::downgrade(self), manager.event_sender()));
         if let Some(options) = pair {

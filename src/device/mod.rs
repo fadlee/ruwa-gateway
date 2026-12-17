@@ -88,6 +88,16 @@ pub struct FullHistory {
     pub size_mb: u32,
 }
 
+impl Default for FullHistory {
+    /// GOWA's defaults (`WHATSAPP_FULL_HISTORY_DAYS|SIZE_MB`).
+    fn default() -> Self {
+        Self {
+            days: 3650,
+            size_mb: 10240,
+        }
+    }
+}
+
 /// What the device layer reports to an [`Observer`], after its own handling
 /// (state, chat storage, GOWA webhooks) is done.
 #[derive(Clone)]

@@ -1685,6 +1685,38 @@ async fn sessions_crud() {
 }
 
 #[tokio::test]
+async fn noweb_full_sync_requests_the_full_history_on_pairing() {
+    let h = open().await;
+    let full = |on: bool| json!({"noweb": {"store": {"enabled": true, "fullSync": on}}});
+    let (status, body) = call(
+        &h.app,
+        "POST",
+        "/api/sessions",
+        Some(json!({"name": "s1", "start": false, "config": full(true)})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let session = h.waha.get("s1").await.unwrap();
+    assert_eq!(
+        session.device.full_history(&h.waha.manager),
+        Some(crate::device::FullHistory {
+            days: 3650,
+            size_mb: 10240
+        })
+    );
+
+    let (status, body) = call(
+        &h.app,
+        "PUT",
+        "/api/sessions/s1",
+        Some(json!({"config": full(false)})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(session.device.full_history(&h.waha.manager), None);
+}
+
+#[tokio::test]
 async fn session_name_defaults_and_bad_config() {
     let h = open().await;
     let (status, body) = call(

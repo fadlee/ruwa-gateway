@@ -216,6 +216,7 @@
 ## Log
 
 ### 2026-12-17 — Subcommand `gowa`
+- `about` CLI, deskripsi crate, dan doc `lib.rs` → "WhatsApp REST API compatible with GOWA and WAHA".
 - `Command::Rest` → `Command::Gowa` dengan alias `rest`; Dockerfile `CMD ["gowa"]`; README, SPEC, MANUAL-TEST, CLAUDE.md, komentar kode. Test `gowa_subcommand_keeps_rest_as_an_alias`.
 
 ### 2026-12-17 — WAHA `config.noweb.store.fullSync`

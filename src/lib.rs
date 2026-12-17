@@ -1,4 +1,4 @@
-//! GOWA-compatible WhatsApp REST API. See `docs/SPEC.md`.
+//! WhatsApp REST API compatible with GOWA and WAHA. See `docs/SPEC.md`.
 
 pub mod config;
 pub mod device;

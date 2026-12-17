@@ -4,7 +4,7 @@ version = "0.1.2"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
-description = "GOWA-compatible WhatsApp REST API built on whatsapp-rust"
+description = "WhatsApp REST API compatible with GOWA and WAHA, built on whatsapp-rust"
 publish = false
 
 [features]

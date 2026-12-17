@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand};
 #[command(
     name = "ruwa-gateway",
     version,
-    about = "GOWA-compatible WhatsApp REST API"
+    about = "WhatsApp REST API compatible with GOWA and WAHA"
 )]
 pub struct Cli {
     #[command(subcommand)]

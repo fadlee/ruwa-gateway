@@ -217,7 +217,7 @@
 
 ### 2026-12-17 — Rilis `v0.2.1`
 - Patch: flag CLI `ruwa gowa` disamakan dengan GOWA (`--autoreply`, flag pendek, bentuk boolean; lihat entri di bawah). Tanpa perubahan perilaku API. Commit `chore(release): v0.2.1`, tag `v0.2.1`; tag dipasang setelah CI `main` hijau.
-- Workflow Release: job `build darwin_arm64` gagal pertama kali ("job was not acquired by Runner", antrean runner macOS arm64 penuh), bukan masalah kode; diulang hanya job yang gagal lewat `gh api -X POST repos/fadlee/ruwa-gateway/actions/runs/{id}/rerun-failed-jobs` (wrapper `gh` lokal tidak punya `gh run rerun --failed`) dan sukses. Hasil: 8 binary + `checksums.txt` di GitHub Release `v0.2.1` (bukan pre-release), job `docker image` sukses (`ghcr.io/fadlee/ruwa-gateway:0.2.1`, `latest`). Catatan rilis masih otomatis (hanya link changelog).
+- Workflow Release: job `build darwin_arm64` gagal pertama kali ("job was not acquired by Runner", antrean runner macOS arm64 penuh), bukan masalah kode; diulang hanya job yang gagal lewat `gh api -X POST repos/fadlee/ruwa-gateway/actions/runs/{id}/rerun-failed-jobs` (wrapper `gh` lokal tidak punya `gh run rerun --failed`) dan sukses. Hasil: 8 binary + `checksums.txt` di GitHub Release `v0.2.1` (bukan pre-release), job `docker image` sukses (`ghcr.io/fadlee/ruwa-gateway:0.2.1`, `latest`). Catatan rilis otomatis diganti tulisan tangan (Inggris, gaya `v0.2.0`) lewat `gh api -X PATCH .../releases/{id} -F body=@file`: tanpa perubahan API, alias `--auto-reply`, bentuk boolean, flag pendek, dan daftar flag GOWA yang belum ada.
 
 ### 2026-12-17 — Flag CLI `ruwa gowa` disamakan dengan GOWA
 - `--autoreply` (GOWA) jadi nama utama; `--auto-reply` (v0.2.0, salah eja sejak scaffold) tetap diterima sebagai alias. Env `WHATSAPP_AUTO_REPLY` tidak berubah.

@@ -1,6 +1,6 @@
 //! `📤 Chatting` (`/api/send*`, `/api/sendSeen`, typing, reactions) and the
 //! number check (`/api/contacts/check-exists`, `/api/checkNumberStatus`).
-//! Sends reuse the `ruwa rest` usecases; the session comes from the body
+//! Sends reuse the `ruwa gowa` usecases; the session comes from the body
 //! (`session`, default `default`).
 
 use std::sync::Arc;

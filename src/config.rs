@@ -18,8 +18,10 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Run the REST API server.
-    Rest(Box<Config>),
+    /// Run the GOWA-compatible API server (`rest`, the pre-0.2 name, is
+    /// still accepted).
+    #[command(alias = "rest")]
+    Gowa(Box<Config>),
     /// Run the WAHA-compatible API server.
     Waha(Box<crate::waha::config::WahaConfig>),
     /// Print the version.
@@ -565,10 +567,10 @@ mod tests {
     }
 
     fn cfg(args: &[&str]) -> Config {
-        let mut full = vec!["ruwa-gateway", "rest"];
+        let mut full = vec!["ruwa-gateway", "gowa"];
         full.extend_from_slice(args);
         match Cli::try_parse_from(full).unwrap().command {
-            Command::Rest(c) => *c,
+            Command::Gowa(c) => *c,
             Command::Waha(_) | Command::Version => unreachable!(),
         }
     }
@@ -599,6 +601,18 @@ mod tests {
     }
 
     #[test]
+    fn gowa_subcommand_keeps_rest_as_an_alias() {
+        for name in ["gowa", "rest"] {
+            let cli = Cli::try_parse_from(["ruwa-gateway", name, "--port", "3001"]).unwrap();
+            match cli.command {
+                Command::Gowa(c) => assert_eq!(c.port, 3001, "{name}"),
+                _ => panic!("{name} is not the GOWA mode"),
+            }
+        }
+        assert!(Cli::try_parse_from(["ruwa-gateway", "waha"]).is_ok());
+    }
+
+    #[test]
     fn full_history_is_off_by_default_and_validated() {
         let c = cfg(&[]);
         assert_eq!(c.full_history(), None);
@@ -625,7 +639,7 @@ mod tests {
             ["--full-history-days", "30d"],
             ["--full-history-size-mb", "0"],
         ] {
-            let full = ["ruwa-gateway", "rest", bad[0], bad[1]];
+            let full = ["ruwa-gateway", "gowa", bad[0], bad[1]];
             assert!(Cli::try_parse_from(full).is_err(), "{bad:?}");
         }
     }

@@ -13,7 +13,7 @@ async fn main() -> anyhow::Result<()> {
             println!("ruwa-gateway {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
-        Command::Rest(cfg) => {
+        Command::Gowa(cfg) => {
             ruwa_gateway::telemetry::init(cfg.debug);
             ruwa_gateway::server::run(*cfg).await
         }

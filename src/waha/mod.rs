@@ -1,5 +1,5 @@
 //! `ruwa waha`: a WAHA-compatible API (`docs/upstream/waha/`) over the same
-//! engine as `ruwa rest`. Sessions are device slots (session name = device
+//! engine as `ruwa gowa`. Sessions are device slots (session name = device
 //! id), so switching modes keeps every login.
 
 pub mod auth;

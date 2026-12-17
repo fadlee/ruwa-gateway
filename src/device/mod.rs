@@ -67,9 +67,9 @@ pub struct DeviceOptions {
     pub proxy: Option<Arc<crate::wa::proxy::Proxy>>,
     /// `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING`.
     pub include_outgoing: bool,
-    /// Create the `default` slot when the registry is empty (`ruwa rest`).
+    /// Create the `default` slot when the registry is empty (`ruwa gowa`).
     pub create_default: bool,
-    /// Reconnect every paired slot at startup (`ruwa rest`); other modes
+    /// Reconnect every paired slot at startup (`ruwa gowa`); other modes
     /// start slots themselves.
     pub restore_paired: bool,
     /// `WHATSAPP_FULL_HISTORY_*`: ask the phone for the full history when a

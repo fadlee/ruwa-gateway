@@ -48,7 +48,7 @@ USER ruwa
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD wget -q -O /dev/null "http://127.0.0.1:${APP_PORT}/health" || exit 1
 ENTRYPOINT ["/sbin/tini", "--", "ruwa-gateway"]
-CMD ["rest"]
+CMD ["gowa"]
 
 # --- Final: prebuilt per-architecture binary (release workflow) ---
 FROM runtime AS prebuilt

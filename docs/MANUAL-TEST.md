@@ -24,7 +24,7 @@ APP_HOST=127.0.0.1 \
 WHATSAPP_WEBHOOK=https://webhook.site/<uuid> \
 WHATSAPP_PRESENCE_ON_CONNECT=available \
 RUST_LOG=info \
-cargo run --manifest-path ~/Projects/ruwa-gateway/Cargo.toml -- rest
+cargo run --manifest-path ~/Projects/ruwa-gateway/Cargo.toml -- gowa
 ```
 
 Variabel bantu (shell lain):

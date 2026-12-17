@@ -12,7 +12,7 @@ Lihat [SPEC.md](SPEC.md) untuk kontrak. Dokumen ini urutan kerja dan definisi se
 - [x] Snapshot kontrak upstream ke `docs/upstream/` (`openapi.yaml`, `webhook-payload.md`, `.env.example`) + catat commit GOWA
 - [x] Ekstrak daftar kode error GOWA ke `docs/error-codes.md`
 
-**Selesai bila**: `cargo run -- rest` menyala, `GET /health` OK, `cargo test` & `cargo clippy` hijau.
+**Selesai bila**: `cargo run -- rest` (kini `gowa`) menyala, `GET /health` OK, `cargo test` & `cargo clippy` hijau.
 
 ## Fase 1 — M1: satu device, kirim teks, webhook dasar
 

@@ -3,12 +3,14 @@
 A self-hosted WhatsApp HTTP API written in Rust on top of
 [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust). One binary, two API dialects:
 
-- **`ruwa-gateway rest`** is a drop-in replacement for
+- **`ruwa-gateway gowa`** is a drop-in replacement for
   [GOWA](https://github.com/aldinokemal/go-whatsapp-web-multidevice) (`go-whatsapp-web-multidevice`).
   It uses the same paths, request bodies, response envelope, error codes, webhook payloads and env names,
   so existing GOWA clients (gowa-ui, the n8n GOWA node, custom webhook consumers) keep working.
 - **`ruwa-gateway waha`** speaks the [WAHA](https://github.com/devlikeapro/waha) API: `X-Api-Key` auth,
   `/api/sessions/*`, `/api/{session}/*`, and WAHA webhook events. Events are mapped after the GOWS engine.
+
+The older name `rest` still works as an alias for `gowa`.
 
 Only one mode runs per process. Both modes share the same storage, so you can switch modes without
 scanning the QR code again (a GOWA `device_id` is a WAHA `session`).
@@ -52,7 +54,7 @@ Download the archive for your platform from the
 
 ```sh
 # GOWA-compatible API on :3000 (loopback needs no auth)
-APP_HOST=127.0.0.1 ./ruwa-gateway rest
+APP_HOST=127.0.0.1 ./ruwa-gateway gowa
 
 # WAHA-compatible API on :3000
 WAHA_API_KEY=change-me ./ruwa-gateway waha
@@ -67,7 +69,7 @@ Open `http://localhost:3000/` in GOWA mode to use the gowa-ui dashboard and scan
 ```sh
 docker run -d --name ruwa -p 3000:3000 -v ruwa-data:/data \
   -e APP_BASIC_AUTH=admin:change-me \
-  ghcr.io/fadlee/ruwa-gateway:latest          # GOWA mode (default command: rest)
+  ghcr.io/fadlee/ruwa-gateway:latest          # GOWA mode (default command: gowa)
 
 docker run -d --name ruwa-waha -p 3000:3000 -v ruwa-data:/data \
   -e WAHA_API_KEY=change-me \
@@ -83,7 +85,7 @@ docker run -d --name ruwa-waha -p 3000:3000 -v ruwa-data:/data \
 
 ```sh
 cargo build --release --features bundled   # embeds SQLite
-APP_HOST=127.0.0.1 cargo run -- rest       # development server
+APP_HOST=127.0.0.1 cargo run -- gowa       # development server
 ```
 
 Without the `bundled` feature the binary links against the system `libsqlite3`. ffmpeg must be on `PATH`

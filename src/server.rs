@@ -16,7 +16,7 @@ use crate::{
     webhook::{Dispatcher, WebhookConfig},
 };
 
-/// Engine-level options every API mode (`rest`, later `waha`) needs. Each
+/// Engine-level options every API mode (`gowa`, `waha`) needs. Each
 /// mode builds it from its own config, since env var names differ per mode.
 pub struct EngineOptions {
     /// Application database (`DB_URI`).
@@ -71,7 +71,7 @@ impl Engine {
     }
 }
 
-/// `ruwa rest`: the GOWA-compatible API.
+/// `ruwa gowa`: the GOWA-compatible API.
 pub async fn run(cfg: Config) -> anyhow::Result<()> {
     let credentials = cfg.validate()?;
     let proxy = match cfg.proxy()? {

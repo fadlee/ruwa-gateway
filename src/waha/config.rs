@@ -1,6 +1,6 @@
 //! `ruwa waha` flags and env vars. Names mirror WAHA (`.env.example`,
 //! `config.service.ts`) so a WAHA `.env` works as is; options WAHA does not
-//! have keep their `ruwa rest` names (`APP_HOST`, `DB_URI`).
+//! have keep their `ruwa gowa` names (`APP_HOST`, `DB_URI`).
 
 use std::{net::IpAddr, time::Duration};
 

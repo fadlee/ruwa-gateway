@@ -132,7 +132,7 @@ impl Dispatcher {
     }
 
     /// A dispatcher that never delivers, for API modes with their own
-    /// webhooks: GOWA per-device webhooks stored by `ruwa rest` stay silent.
+    /// webhooks: GOWA per-device webhooks stored by `ruwa gowa` stay silent.
     pub fn disabled() -> anyhow::Result<Self> {
         Ok(Self {
             disabled: true,

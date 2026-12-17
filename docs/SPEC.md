@@ -259,7 +259,7 @@ sendiri + diesel postgres untuk registry.
 | `--account-validation` | `WHATSAPP_ACCOUNT_VALIDATION` | `true` |
 | `--db-uri` | `DB_URI` | `file:storages/ruwa.db` (hanya sqlite di v1) |
 
-CLI subcommand: `ruwa-gateway rest` (sama dengan GOWA v6+), `ruwa-gateway version`.
+CLI subcommand: `ruwa-gateway gowa` (mode GOWA; `rest`, nama sebelum v0.2 yang sama dengan GOWA v6+, tetap diterima sebagai alias tersembunyi), `ruwa-gateway waha`, `ruwa-gateway version`.
 
 ## 8. Strategi verifikasi kompatibilitas
 

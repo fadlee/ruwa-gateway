@@ -17,7 +17,7 @@ GOWA-compatible WhatsApp REST API in Rust, built on whatsapp-rust.
 - GOWA compatibility wins: path, field names, error codes, and webhook payloads must match `docs/upstream/`.
   Every new endpoint needs a contract test; every webhook event needs a golden test from `webhook-payload.md`.
 - WAHA mode (`ruwa waha`, code in `src/waha/`) follows `docs/upstream/waha/` the same way, with the same
-  test requirements. It must never change `ruwa rest` behaviour; only one mode runs per process.
+  test requirements. It must never change `ruwa gowa` behaviour; only one mode runs per process.
 - Only `src/wa/` imports `whatsapp_rust` (exposed as `wa::sdk`).
 - Use diesel for SQLite, never sqlx (`libsqlite3-sys` link conflict with whatsapp-rust).
 - Before committing: `cargo fmt && cargo clippy --all-targets && cargo test`.
@@ -26,7 +26,7 @@ GOWA-compatible WhatsApp REST API in Rust, built on whatsapp-rust.
 ## Commands
 
 ```sh
-APP_HOST=127.0.0.1 cargo run -- rest   # dev server on :3000, no auth needed on loopback
+APP_HOST=127.0.0.1 cargo run -- gowa   # dev server on :3000, no auth needed on loopback
 cargo test
 cargo clippy --all-targets
 ```

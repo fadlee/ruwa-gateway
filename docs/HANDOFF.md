@@ -20,7 +20,7 @@
 
 ## Langkah berikutnya
 
-1. WAHA: uji media convert / probe lewat proxy SOCKS5 sungguhan (baru diuji dengan proxy HTTP lokal), dan cek timelock aktif bila akun uji suatu saat kena 463.
+1. WAHA: cek timelock aktif bila akun uji suatu saat kena 463.
 2. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
 3. Env GOWA tersisa: `WHATSAPP_FULL_HISTORY_*` (cek dulu dukungan SDK).
 
@@ -210,6 +210,11 @@
 - **WAHA tahap 4**: `server/stop` mengirim SIGTERM (graceful, keluar paksa 10 dtk kemudian) atau SIGKILL (`force`) ke proses sendiri setelah 1 dtk; di build test tidak melakukan apa-apa. Flag autostart sesi tidak diubah, jadi supervisor (Docker) yang menyalakan ulang akan memulihkan sesi. `server/environment` menampilkan nilai env apa adanya, termasuk `WAHA_API_KEY` (sama dengan WAHA; butuh API key). `config.proxy.scheme` sesi kini dihormati (sebelumnya selalu `http`). Probe `connect` tidak memakai kredensial; `http|exit-ip` mengambil maksimal 16 KB body. Rute `media/convert/*` memakai `WorkingSessionParam` → sesi tak ada = 422 (bukan 404). `timeEnforcementEnds` `0` dari SDK → `null` (GOWS `omitzero`). Perubahan capping (termasuk ke `NONE`) menerbitkan ulang WORKING, sama dengan `MessageCappingTracker`.
 
 ## Log
+
+### 2026-12-17 — Uji live mode WAHA lewat proxy SOCKS5
+- Proxy SOCKS5 lokal (skrip Python asyncio, RFC 1928 CONNECT + auth user/pass RFC 1929, log tiap target). `ruwa waha` dengan `WHATSAPP_PROXY_SERVER=127.0.0.1:1080` + `_SCHEME=socks5` + `_USERNAME|_PASSWORD`: sesi `default` WORKING; log proxy menunjukkan `web.whatsapp.com:443` dan CDN media (`media-*.cdn.whatsapp.net`) lewat proxy dengan nama host (atyp 3, DNS di proxy).
+- Probe global (`proxy` di body) dan per sesi (`source: environment`): `info`, `connect`, `http` (HEAD `web.whatsapp.com` 200), `exit-ip` (ifconfig.me), `websocket` ke `wss://echo.websocket.org` (tanpa ping: 0 kirim / 1 terima = sapaan server, sesuai default `pingInterval: 0`; ping 1 dtk: 5/5 dan 3/4). Gagal: password salah → `PROXY_AUTH_FAILED`, host target tak ter-resolve di proxy → SOCKS reply 4 → `PROXY_REJECTED` (proxy hanya melapor "host unreachable"; `PROXY_HOST_NOT_FOUND` tetap untuk host proxy yang gagal di-resolve lokal), proxy mati → `PROXY_CONNECTION_REFUSED`.
+- `media/convert/voice` (base64 mp3) → 201 Ogg Opus mono 48 kHz + `output.opus`; `convert/video` (data URL mp4, `Accept: application/json`) → `Base64File` (`mimetype` + `data`, tanpa `filename` sesuai skema) berisi MP4 h264 640×360 + aac; body kosong → 422. Convert tidak menghasilkan trafik proxy (ffmpeg lokal; `url` diunduh langsung, bukan lewat proxy sesi).
 
 ### 2026-12-17 — Upload media ke newsletter (`UploadNewsletter`)
 - `src/wa/media.rs` (`Uploaded`, builder image/video/document/audio/sticker), `src/wa/newsletter.rs` (`upload`, `stanza`, `send`); `usecase::send::{upload, image_message, video_message, audio_message}` menerima penerima dan mengembalikan handle (`MediaMessage`), `deliver_media`; forward re-upload membawa handle; status WAHA memakai penerima `status@broadcast`. Dependensi `bytes` (sudah ada di lockfile).

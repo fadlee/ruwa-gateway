@@ -30,13 +30,13 @@ pub enum Command {
 
 #[derive(Debug, Clone, Args)]
 pub struct Config {
-    #[arg(long, env = "APP_PORT", default_value_t = 3000)]
+    #[arg(short = 'p', long, env = "APP_PORT", default_value_t = 3000)]
     pub port: u16,
 
-    #[arg(long, env = "APP_HOST", default_value = "0.0.0.0")]
+    #[arg(short = 'H', long, env = "APP_HOST", default_value = "0.0.0.0")]
     pub host: IpAddr,
 
-    #[arg(long, env = "APP_DEBUG", default_value_t = false)]
+    #[arg(short = 'd', long, env = "APP_DEBUG", default_value_t = false, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub debug: bool,
 
     /// Name shown as the linked device on the phone.
@@ -44,7 +44,12 @@ pub struct Config {
     pub os: String,
 
     /// Comma-separated `user:pass` pairs.
-    #[arg(long = "basic-auth", env = "APP_BASIC_AUTH", value_delimiter = ',')]
+    #[arg(
+        short = 'b',
+        long = "basic-auth",
+        env = "APP_BASIC_AUTH",
+        value_delimiter = ','
+    )]
     pub basic_auth: Vec<String>,
 
     /// Pair as Desktop and request the FULL message history from the phone
@@ -53,7 +58,7 @@ pub struct Config {
         long = "full-history-sync",
         env = "WHATSAPP_FULL_HISTORY_SYNC",
         default_value_t = false,
-        action = clap::ArgAction::Set
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
     )]
     pub full_history_sync: bool,
 
@@ -76,7 +81,7 @@ pub struct Config {
     pub full_history_size_mb: u32,
 
     /// Allow starting without basic auth on a non-loopback bind.
-    #[arg(long, env = "APP_ALLOW_UNAUTHENTICATED", default_value_t = false)]
+    #[arg(long, env = "APP_ALLOW_UNAUTHENTICATED", default_value_t = false, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub allow_unauthenticated: bool,
 
     /// Require `APP_BASIC_AUTH` for QR codes and media served under `/statics`.
@@ -84,7 +89,7 @@ pub struct Config {
         long = "statics-require-auth",
         env = "APP_STATICS_REQUIRE_AUTH",
         default_value_t = false,
-        action = clap::ArgAction::Set
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
     )]
     pub statics_require_auth: bool,
 
@@ -117,7 +122,7 @@ pub struct Config {
     )]
     pub trusted_proxies: Vec<String>,
 
-    #[arg(long, env = "WHATSAPP_WEBHOOK", value_delimiter = ',')]
+    #[arg(short = 'w', long, env = "WHATSAPP_WEBHOOK", value_delimiter = ',')]
     pub webhook: Vec<String>,
 
     #[arg(
@@ -147,7 +152,7 @@ pub struct Config {
         long = "webhook-include-outgoing",
         env = "WHATSAPP_WEBHOOK_INCLUDE_OUTGOING",
         default_value_t = false,
-        action = clap::ArgAction::Set
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
     )]
     pub webhook_include_outgoing: bool,
 
@@ -157,7 +162,7 @@ pub struct Config {
         long = "webhook-device-merge-global",
         env = "WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL",
         default_value_t = false,
-        action = clap::ArgAction::Set
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
     )]
     pub webhook_device_merge_global: bool,
 
@@ -167,7 +172,7 @@ pub struct Config {
         long = "webhook-all-device-receipts",
         env = "WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS",
         default_value_t = false,
-        action = clap::ArgAction::Set
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
     )]
     pub webhook_all_device_receipts: bool,
 
@@ -194,7 +199,8 @@ pub struct Config {
     #[arg(
         long = "webhook-insecure-skip-verify",
         env = "WHATSAPP_WEBHOOK_INSECURE_SKIP_VERIFY",
-        default_value_t = false
+        default_value_t = false,
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
     )]
     pub webhook_insecure_skip_verify: bool,
 
@@ -244,7 +250,7 @@ pub struct Config {
         long = "presence-pulse-enabled",
         env = "WHATSAPP_PRESENCE_PULSE_ENABLED",
         default_value_t = true,
-        action = clap::ArgAction::Set
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
     )]
     pub presence_pulse_enabled: bool,
 
@@ -266,20 +272,28 @@ pub struct Config {
     )]
     pub presence_pulse_duration: std::time::Duration,
 
-    #[arg(long = "auto-reply", env = "WHATSAPP_AUTO_REPLY", default_value = "")]
+    /// GOWA spells the flag `--autoreply`; `--auto-reply` (v0.2.0) stays accepted.
+    #[arg(
+        long = "autoreply",
+        alias = "auto-reply",
+        env = "WHATSAPP_AUTO_REPLY",
+        default_value = ""
+    )]
     pub auto_reply: String,
 
     #[arg(
         long = "auto-mark-read",
         env = "WHATSAPP_AUTO_MARK_READ",
-        default_value_t = false
+        default_value_t = false,
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
     )]
     pub auto_mark_read: bool,
 
     #[arg(
         long = "auto-reject-call",
         env = "WHATSAPP_AUTO_REJECT_CALL",
-        default_value_t = false
+        default_value_t = false,
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
     )]
     pub auto_reject_call: bool,
 
@@ -288,7 +302,7 @@ pub struct Config {
         long = "voip-enabled",
         env = "WHATSAPP_VOIP_ENABLED",
         default_value_t = false,
-        action = clap::ArgAction::Set
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
     )]
     pub voip_enabled: bool,
 
@@ -300,20 +314,20 @@ pub struct Config {
     )]
     pub voip_plugin_path: String,
 
-    #[arg(long = "auto-download-media", env = "WHATSAPP_AUTO_DOWNLOAD_MEDIA", default_value_t = true, action = clap::ArgAction::Set)]
+    #[arg(long = "auto-download-media", env = "WHATSAPP_AUTO_DOWNLOAD_MEDIA", default_value_t = true, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub auto_download_media: bool,
 
     /// Skip auto-download for status (`status@broadcast`) media.
-    #[arg(long = "ignore-status-media", env = "WHATSAPP_IGNORE_STATUS_MEDIA", default_value_t = false, action = clap::ArgAction::Set)]
+    #[arg(long = "ignore-status-media", env = "WHATSAPP_IGNORE_STATUS_MEDIA", default_value_t = false, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub ignore_status_media: bool,
 
-    #[arg(long = "account-validation", env = "WHATSAPP_ACCOUNT_VALIDATION", default_value_t = true, action = clap::ArgAction::Set)]
+    #[arg(long = "account-validation", env = "WHATSAPP_ACCOUNT_VALIDATION", default_value_t = true, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub account_validation: bool,
 
-    #[arg(long = "ui-enabled", env = "APP_UI_ENABLED", default_value_t = true, action = clap::ArgAction::Set)]
+    #[arg(long = "ui-enabled", env = "APP_UI_ENABLED", default_value_t = true, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub ui_enabled: bool,
 
-    #[arg(long = "ui-auto-update", env = "APP_UI_AUTO_UPDATE", default_value_t = true, action = clap::ArgAction::Set)]
+    #[arg(long = "ui-auto-update", env = "APP_UI_AUTO_UPDATE", default_value_t = true, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub ui_auto_update: bool,
 
     #[arg(
@@ -642,6 +656,62 @@ mod tests {
             let full = ["ruwa-gateway", "gowa", bad[0], bad[1]];
             assert!(Cli::try_parse_from(full).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn autoreply_matches_gowa_and_keeps_the_old_spelling() {
+        assert_eq!(cfg(&["--autoreply", "sibuk"]).auto_reply, "sibuk");
+        assert_eq!(cfg(&["--autoreply=sibuk"]).auto_reply, "sibuk");
+        assert_eq!(cfg(&["--auto-reply", "sibuk"]).auto_reply, "sibuk");
+        assert_eq!(cfg(&[]).auto_reply, "");
+    }
+
+    #[test]
+    fn short_flags_match_gowa() {
+        let c = cfg(&[
+            "-p",
+            "3100",
+            "-H",
+            "127.0.0.1",
+            "-d",
+            "-b",
+            "a:1,b:2",
+            "-w",
+            "http://x/a,http://x/b",
+        ]);
+        assert_eq!(c.port, 3100);
+        assert_eq!(c.host.to_string(), "127.0.0.1");
+        assert!(c.debug);
+        assert_eq!(c.basic_auth, ["a:1", "b:2"]);
+        assert_eq!(c.webhook, ["http://x/a", "http://x/b"]);
+    }
+
+    #[test]
+    fn booleans_take_no_value_equals_or_a_separate_value() {
+        // Bare flag = true (cobra `NoOptDefVal`), also before another flag.
+        let c = cfg(&["--auto-mark-read", "--debug", "--ui-enabled"]);
+        assert!(c.auto_mark_read && c.debug && c.ui_enabled);
+        // `--flag=value`, for flags that default to true and to false.
+        let c = cfg(&["--auto-mark-read=true", "--auto-download-media=false"]);
+        assert!(c.auto_mark_read && !c.auto_download_media);
+        let c = cfg(&["--debug=false", "--ui-auto-update=false"]);
+        assert!(!c.debug && !c.ui_auto_update);
+        // The pre-0.2.1 `--flag value` form keeps working.
+        let c = cfg(&[
+            "--full-history-sync",
+            "true",
+            "--account-validation",
+            "false",
+        ]);
+        assert!(c.full_history_sync && !c.account_validation);
+        // A bare flag followed by an option does not swallow it.
+        let c = cfg(&["--webhook-insecure-skip-verify", "--port", "3200"]);
+        assert!(c.webhook_insecure_skip_verify);
+        assert_eq!(c.port, 3200);
+        // Defaults are untouched.
+        let c = cfg(&[]);
+        assert!(!c.auto_mark_read && !c.debug && c.auto_download_media && c.ui_enabled);
+        assert!(Cli::try_parse_from(["ruwa-gateway", "gowa", "--debug=maybe"]).is_err());
     }
 
     #[test]

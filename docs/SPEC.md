@@ -219,6 +219,8 @@ sendiri + diesel postgres untuk registry.
 
 ## 7. Konfigurasi (subset v1)
 
+Aturan flag (mengikuti cobra GOWA): flag pendek `-p` (`--port`), `-H` (`--host`), `-d` (`--debug`), `-b` (`--basic-auth`), `-w` (`--webhook`). Semua flag boolean menerima `--flag` (= `true`), `--flag=true|false`, dan `--flag true|false` (bentuk terakhir tambahan dari kami, tetap diterima agar skrip v0.2.0 tidak rusak). Teruji di `config.rs`.
+
 | Flag | Env | Default |
 |---|---|---|
 | `--port` | `APP_PORT` | `3000` |
@@ -251,7 +253,7 @@ sendiri + diesel postgres untuk registry.
 | `--full-history-size-mb` | `WHATSAPP_FULL_HISTORY_SIZE_MB` | `10240` (`FullSyncSizeMbLimit`; < 1 atau bukan angka → gagal start) |
 | `--presence-pulse-enabled` | `WHATSAPP_PRESENCE_PULSE_ENABLED` | `true` |
 | `--presence-pulse-interval`, `--presence-pulse-duration` | `WHATSAPP_PRESENCE_PULSE_INTERVAL`, `..._DURATION` | `24h`, `5m` |
-| `--auto-reply` | `WHATSAPP_AUTO_REPLY` | — |
+| `--autoreply` | `WHATSAPP_AUTO_REPLY` | — (nama flag sama dengan GOWA; `--auto-reply` dari v0.2.0 tetap diterima sebagai alias tersembunyi) |
 | `--auto-mark-read` | `WHATSAPP_AUTO_MARK_READ` | `false` |
 | `--auto-reject-call` | `WHATSAPP_AUTO_REJECT_CALL` | `false` |
 | `--auto-download-media` | `WHATSAPP_AUTO_DOWNLOAD_MEDIA` | `true` |

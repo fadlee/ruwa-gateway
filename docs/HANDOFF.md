@@ -215,6 +215,12 @@
 
 ## Log
 
+### 2026-12-17 — Flag CLI `ruwa gowa` disamakan dengan GOWA
+- `--autoreply` (GOWA) jadi nama utama; `--auto-reply` (v0.2.0, salah eja sejak scaffold) tetap diterima sebagai alias. Env `WHATSAPP_AUTO_REPLY` tidak berubah.
+- Flag pendek `-p -H -d -b -w`. Semua 17 flag boolean seragam (`num_args = 0..=1`, `default_missing_value = "true"`): `--flag`, `--flag=false`, `--flag false` semuanya valid; sebelumnya campur antara `SetTrue` (tak menerima nilai) dan `Set` (wajib nilai), sehingga `--debug=true` atau `--full-history-sync` tanpa nilai gagal.
+- Test: `autoreply_matches_gowa_and_keeps_the_old_spelling`, `short_flags_match_gowa`, `booleans_take_no_value_equals_or_a_separate_value`. SPEC §7 dan README (`gowa --help`) diperbarui. Mode WAHA tidak disentuh.
+- Belum ada (fitur, bukan nama): `--media-storage`, `--mcp-enabled`, `--db-keys-uri`, `--chat-storage-uri`, `--chatwoot-*`.
+
 ### 2026-12-17 — Rilis `v0.2.0`
 - Naik minor karena perubahan perilaku: origin guard (403 `CROSS_SITE_REQUEST_BLOCKED` untuk mutasi lintas origin dari browser) dan subcommand `rest` → `gowa` (alias tetap; `CMD` Docker berubah). Membawa 9 commit sejak `v0.1.2`: `APP_TRUSTED_ORIGINS`, upload media newsletter, `WHATSAPP_FULL_HISTORY_*`, WAHA `noweb.store.fullSync`, subcommand `gowa`, README Inggris. Commit `chore(release): v0.2.0`, tag `v0.2.0`; CI `main` hijau sebelum tag. Workflow Release sukses tanpa rerun: 8 binary + `checksums.txt`, image `ghcr.io/fadlee/ruwa-gateway:0.2.0` dan `latest` (amd64, arm64, arm). Catatan rilis otomatis diganti tulisan tangan lewat `gh api -X PATCH .../releases/{id}` (wrapper `gh` lokal tidak punya `release edit`): peringatan upgrade origin guard dan `rest` → `gowa`. Riwayat penuh belum diuji live (dicatat di catatan rilis).
 - Gotcha: disk lokal penuh (sisa 127 MB) membuat link test gagal (`linking with cc failed`); `target/` sudah 69 GB, `target/debug/incremental` (30 GB) dihapus.

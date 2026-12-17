@@ -94,7 +94,7 @@ for video, voice note and sticker conversion.
 ## Configuration
 
 Each mode reads the env names of the project it imitates, so an existing `.env` or docker-compose file can be
-reused. Every env var also has a matching CLI flag (`ruwa-gateway rest --help`).
+reused. Every env var also has a matching CLI flag (`ruwa-gateway gowa --help`).
 
 **GOWA mode** (full list: [docs/SPEC.md](docs/SPEC.md) §7, upstream reference:
 [docs/upstream/gowa.env.example](docs/upstream/gowa.env.example)):

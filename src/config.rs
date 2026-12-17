@@ -68,6 +68,15 @@ pub struct Config {
     )]
     pub cors_allowed_origins: Vec<String>,
 
+    /// Browser origins allowed to perform state-changing requests, besides
+    /// the request's own host and specific `APP_CORS_ALLOWED_ORIGINS`.
+    #[arg(
+        long = "trusted-origins",
+        env = "APP_TRUSTED_ORIGINS",
+        value_delimiter = ','
+    )]
+    pub trusted_origins: Vec<String>,
+
     /// Reverse proxies (IPs or CIDRs) whose `X-Forwarded-Proto`/`-Host`
     /// headers are honoured when building public URLs (`qr_link`,
     /// `file_url`). Empty trusts no one, like GOWA/Fiber.

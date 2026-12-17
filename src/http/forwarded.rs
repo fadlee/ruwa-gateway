@@ -59,13 +59,19 @@ pub fn origin(
     peer: Option<IpAddr>,
     trusted: &[IpNet],
 ) -> PublicOrigin {
-    let get = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
+    let get = header_getter(headers);
+    let scheme = if is_trusted(peer, trusted) {
+        forwarded_scheme(&get)
+    } else {
+        "http"
     };
+    PublicOrigin(format!("{scheme}://{}", host(headers, uri, peer, trusted)))
+}
+
+/// Fiber `Host()`: the first `X-Forwarded-Host` value from a trusted proxy,
+/// otherwise the `Host` header (or the URI authority).
+pub fn host(headers: &HeaderMap, uri: &Uri, peer: Option<IpAddr>, trusted: &[IpNet]) -> String {
+    let get = header_getter(headers);
     let direct_host = || {
         get(header::HOST.as_str())
             .map(str::to_owned)
@@ -73,12 +79,21 @@ pub fn origin(
             .unwrap_or_else(|| "localhost".to_owned())
     };
     if !is_trusted(peer, trusted) {
-        return PublicOrigin(format!("http://{}", direct_host()));
+        return direct_host();
     }
-    let host = get("x-forwarded-host")
+    get("x-forwarded-host")
         .map(|h| h.split(',').next().unwrap_or(h).trim().to_owned())
-        .unwrap_or_else(direct_host);
-    PublicOrigin(format!("{}://{host}", forwarded_scheme(&get)))
+        .unwrap_or_else(direct_host)
+}
+
+fn header_getter<'a>(headers: &'a HeaderMap) -> impl Fn(&str) -> Option<&'a str> {
+    move |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    }
 }
 
 /// Fiber `Scheme()`: `X-Forwarded-Proto`/`-Protocol` (first value),

@@ -35,6 +35,7 @@ Error dirender `Recovery` middleware GOWA sebagai `{code, message, results?}`:
 | 404 | `DEVICE_NOT_FOUND` | `device not found; create a device first from /api/devices or provide a valid X-Device-Id` + `results.device_id` | `DeviceMiddleware` | ✅ |
 | 400 | `DEVICE_ID_REQUIRED` | `device_id is required via X-Device-Id header or device_id query` | `DeviceMiddleware` | ✅ |
 | 503 | `DEVICE_MANAGER_UNAVAILABLE` | `Device manager is not initialized` | `DeviceMiddleware` | tidak relevan |
+| 403 | `CROSS_SITE_REQUEST_BLOCKED` | `browser request origin is not allowed` | `BrowserOriginGuard`; upgrade `/ws` dan `/call/audio` (body `{code,message}`) | ✅ (`src/http/origin.rs`) |
 | 504 | `GATEWAY_TIMEOUT` | `Request timed out waiting for WhatsApp server response` | `Recovery` | — |
 
 ## Bukan envelope JSON

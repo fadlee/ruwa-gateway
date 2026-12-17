@@ -25,6 +25,7 @@ use crate::{
         AppState,
         device_scope::Device,
         extract::{Body, Payload},
+        origin::WebSocketOrigin,
         pagination, response,
     },
     usecase::{
@@ -192,6 +193,7 @@ async fn call_audio(
     State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Query(q): Query<AudioQuery>,
+    WebSocketOrigin(origin): WebSocketOrigin,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
     let Ok(ws) = ws else {
@@ -199,6 +201,9 @@ async fn call_audio(
     };
     if q.device_id.trim() != device.id() || q.call_id.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, "Bad Request").into_response();
+    }
+    if let Err(forbidden) = origin {
+        return forbidden;
     }
     let device_id = device.id().to_owned();
     let call_id = q.call_id.trim().to_owned();

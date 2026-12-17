@@ -165,6 +165,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
             os: cfg.os.clone(),
             base_path: cfg.normalized_base_path(),
             cors_allowed_origins: cfg.cors_allowed_origins.clone(),
+            trusted_origins: cfg.trusted_origins.clone(),
             trusted_proxies: cfg.trusted_proxies()?,
             statics_require_auth: cfg.statics_require_auth,
             voip_enabled: cfg.voip_enabled,

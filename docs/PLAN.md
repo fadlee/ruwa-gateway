@@ -86,7 +86,8 @@ pesan masuk memicu webhook dengan payload identik contoh GOWA.
 - [x] `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL`
 - [x] `WHATSAPP_IGNORE_STATUS_MEDIA`
 - [x] `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS`
-- [ ] `APP_TRUSTED_ORIGINS`, `WHATSAPP_FULL_HISTORY_*`
+- [x] `APP_TRUSTED_ORIGINS` + browser origin guard (`CROSS_SITE_REQUEST_BLOCKED`, `src/http/origin.rs`)
+- [ ] `WHATSAPP_FULL_HISTORY_*`
 
 ## GOWA v10.2.0 & Native VoIP
 

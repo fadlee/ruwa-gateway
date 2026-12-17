@@ -229,6 +229,7 @@ sendiri + diesel postgres untuk registry.
 | — | `APP_ALLOW_UNAUTHENTICATED` | `false` |
 | `--base-path` | `APP_BASE_PATH` | — |
 | `--cors-allowed-origins` | `APP_CORS_ALLOWED_ORIGINS` | — |
+| `--trusted-origins` | `APP_TRUSTED_ORIGINS` | — (origin browser tambahan, dipisah koma, yang boleh melakukan request pengubah state; selain host request sendiri dan entri spesifik `APP_CORS_ALLOWED_ORIGINS`; wildcard CORS tidak dipercaya. Pelanggaran → 403 `CROSS_SITE_REQUEST_BLOCKED`, lihat `src/http/origin.rs`) |
 | `--trusted-proxies` | `APP_TRUSTED_PROXIES` | — (IP/CIDR dipisah koma, mis. `0.0.0.0/0` atau `10.0.0.0/8`; hanya peer dari daftar ini yang `X-Forwarded-Proto`/`-Host`-nya dipakai untuk `qr_link`/`file_url`; kosong = tak ada yang dipercaya; entri salah → gagal start) |
 | `--timezone` | `APP_TIMEZONE` | `UTC` (zona IANA untuk timestamp respons REST chat/pesan/newsletter; webhook & storage tetap UTC; nama tak dikenal → gagal start) |
 | `--ui-enabled`, `--ui-auto-update` | `APP_UI_ENABLED`, `APP_UI_AUTO_UPDATE` | `true` |

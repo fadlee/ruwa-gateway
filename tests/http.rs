@@ -93,6 +93,7 @@ async fn harness_with(creds: Vec<Credential>, base: &str, slots: &[&str]) -> Har
             os: "Chrome".into(),
             base_path: base.into(),
             cors_allowed_origins: vec![],
+            trusted_origins: vec![],
             trusted_proxies: vec![],
             statics_require_auth: false,
             voip_enabled: false,
@@ -836,6 +837,40 @@ mod websocket {
         let ev = next_json(&mut ws).await;
         assert_eq!(ev["code"], "DEVICE_LOGGED_OUT");
         assert_eq!(ev["message"], "Device default logged out (slot kept)");
+    }
+
+    #[tokio::test]
+    async fn untrusted_browser_origin_is_refused_before_upgrade() {
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::HeaderValue};
+        let h = harness_with(cred(), "", &[]).await;
+        let addr = serve(&h).await;
+        let auth = STANDARD.encode("u:p");
+        let url = format!("ws://{addr}/ws?device_id=default&authorization={auth}");
+
+        let mut evil = url.clone().into_client_request().unwrap();
+        evil.headers_mut()
+            .insert("origin", HeaderValue::from_static("https://evil.example"));
+        match tokio_tungstenite::connect_async(evil).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(res)) => {
+                assert_eq!(res.status(), 403);
+                let body: Value = serde_json::from_slice(res.body().as_deref().unwrap()).unwrap();
+                assert_eq!(
+                    body,
+                    serde_json::json!({
+                        "code": "CROSS_SITE_REQUEST_BLOCKED",
+                        "message": "browser request origin is not allowed"
+                    })
+                );
+            }
+            other => panic!("expected 403, got {:?}", other.map(|_| ())),
+        }
+
+        let mut own = url.into_client_request().unwrap();
+        own.headers_mut().insert(
+            "origin",
+            HeaderValue::from_str(&format!("http://{addr}")).unwrap(),
+        );
+        assert!(tokio_tungstenite::connect_async(own).await.is_ok());
     }
 
     #[tokio::test]
@@ -2204,6 +2239,7 @@ async fn v10_voip_routes_gated_by_config_and_status() {
             os: "Chrome".into(),
             base_path: String::new(),
             cors_allowed_origins: vec![],
+            trusted_origins: vec![],
             trusted_proxies: vec![],
             statics_require_auth: true,
             voip_enabled: true,
@@ -2251,4 +2287,122 @@ async fn v10_voip_routes_gated_by_config_and_status() {
             .0,
         StatusCode::NOT_FOUND
     );
+}
+
+// ---- Browser origin guard (APP_TRUSTED_ORIGINS) ----
+
+fn with(mut req: Request<Body>, headers: &[(&'static str, &'static str)]) -> Request<Body> {
+    for (k, v) in headers {
+        req.headers_mut().insert(*k, v.parse().unwrap());
+    }
+    req
+}
+
+const BROWSER: &str =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0 Safari/537.36";
+
+#[tokio::test]
+async fn cross_site_mutation_is_blocked() {
+    let h = harness().await;
+    let send = || post_json("/send/message", r#"{"phone":"","message":""}"#);
+    let blocked = |headers: &'static [(&'static str, &'static str)]| {
+        let app = h.app.clone();
+        async move {
+            let (status, body) = call(&app, with(send(), headers)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{headers:?}");
+            assert_eq!(body["code"], "CROSS_SITE_REQUEST_BLOCKED");
+            assert_eq!(body["message"], "browser request origin is not allowed");
+            assert!(body.get("results").is_none());
+        }
+    };
+    blocked(&[("host", "gowa.example"), ("origin", "https://evil.example")]).await;
+    blocked(&[
+        ("host", "gowa.example"),
+        ("referer", "https://evil.example/x"),
+    ])
+    .await;
+    blocked(&[("host", "gowa.example"), ("sec-fetch-site", "cross-site")]).await;
+    blocked(&[("host", "gowa.example"), ("sec-fetch-site", "same-site")]).await;
+    blocked(&[("host", "gowa.example"), ("origin", "null")]).await;
+
+    // Allowed: no browser headers, own host (either scheme), same-origin metadata.
+    for headers in [
+        &[("host", "gowa.example")][..],
+        &[("host", "gowa.example"), ("origin", "http://gowa.example")],
+        &[("host", "gowa.example"), ("origin", "https://gowa.example")],
+        &[
+            ("host", "gowa.example"),
+            ("referer", "http://gowa.example/"),
+        ],
+        &[
+            ("host", "gowa.example"),
+            ("sec-fetch-site", "same-origin"),
+            ("user-agent", BROWSER),
+        ],
+    ] {
+        let (status, _) = call(&h.app, with(send(), headers)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{headers:?}");
+    }
+
+    // Reads are not guarded.
+    let (status, _) = call(
+        &h.app,
+        with(get("/devices"), &[("origin", "https://evil.example")]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn mutating_gets_are_guarded() {
+    let h = harness().await;
+    let evil = [("host", "gowa.example"), ("origin", "https://evil.example")];
+    let (status, _) = call(&h.app, with(get("/devices/default/login"), &evil)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(
+        &h.app,
+        with(get("/group/invite-link?group_id=1&reset=true"), &evil),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Reading the invite link is not a mutation.
+    let (status, _) = call(&h.app, with(get("/group/invite-link?group_id=1"), &evil)).await;
+    assert_ne!(status, StatusCode::FORBIDDEN);
+    // A browser login with no referrer and no Fetch Metadata is refused;
+    // curl/n8n-style clients and a typed URL are not.
+    let (status, _) = call(
+        &h.app,
+        with(get("/devices/default/login"), &[("user-agent", BROWSER)]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for headers in [
+        &[("user-agent", "curl/8.7.1")][..],
+        &[("user-agent", BROWSER), ("sec-fetch-site", "none")],
+    ] {
+        let (status, _) = raw(&h.app, with(get("/devices/default/login"), headers)).await;
+        assert_ne!(status, StatusCode::FORBIDDEN, "{headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn basic_auth_runs_before_the_origin_guard() {
+    let h = harness_with(cred(), "/gowa", &[]).await;
+    let evil = [("origin", "https://evil.example")];
+    let (status, _) = raw(&h.app, with(post_json("/gowa/send/message", "{}"), &evil)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = call(
+        &h.app,
+        authed(with(post_json("/gowa/send/message", "{}"), &evil)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "CROSS_SITE_REQUEST_BLOCKED");
+    // Under a base path the login GET is still recognised.
+    let (status, _) = raw(
+        &h.app,
+        authed(with(get("/gowa/devices/default/login"), &evil)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

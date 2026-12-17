@@ -17,7 +17,10 @@ use axum::{
 use serde::Deserialize;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{http::AppState, usecase};
+use crate::{
+    http::{AppState, origin::WebSocketOrigin},
+    usecase,
+};
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/ws", get(upgrade))
@@ -25,12 +28,17 @@ pub fn router() -> Router<AppState> {
 
 async fn upgrade(
     State(state): State<AppState>,
+    WebSocketOrigin(origin): WebSocketOrigin,
     ws: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    match ws {
-        Ok(ws) => ws.on_upgrade(move |socket| serve(socket, state)),
-        Err(_) => (StatusCode::UPGRADE_REQUIRED, "Upgrade Required").into_response(),
+    let Ok(ws) = ws else {
+        return (StatusCode::UPGRADE_REQUIRED, "Upgrade Required").into_response();
+    };
+    // GOWA rejects an untrusted browser before the upgrade.
+    if let Err(forbidden) = origin {
+        return forbidden;
     }
+    ws.on_upgrade(move |socket| serve(socket, state))
 }
 
 #[derive(Deserialize)]

@@ -11,6 +11,7 @@ pub mod device_scope;
 pub mod extract;
 pub mod forwarded;
 pub mod idempotency;
+pub mod origin;
 pub mod pagination;
 pub mod response;
 pub mod routes;
@@ -37,6 +38,8 @@ pub struct Settings {
     pub os: String,
     pub base_path: String,
     pub cors_allowed_origins: Vec<String>,
+    /// `APP_TRUSTED_ORIGINS`: extra browser origins allowed to mutate.
+    pub trusted_origins: Vec<String>,
     /// `APP_TRUSTED_PROXIES`.
     pub trusted_proxies: Vec<ipnet::IpNet>,
     /// `APP_STATICS_REQUIRE_AUTH`.
@@ -94,10 +97,13 @@ pub fn router(state: AppState) -> Router {
     if state.settings.statics_require_auth {
         authed = authed.nest_service("/statics", ServeDir::new(statics_dir.clone()));
     }
-    let authed = authed.layer(middleware::from_fn_with_state(
-        state.clone(),
-        auth::basic_auth,
-    ));
+    // Basic auth first, then the browser origin guard (GOWA order).
+    let authed = authed
+        .layer(middleware::from_fn_with_state(state.clone(), origin::guard))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::basic_auth,
+        ));
 
     let mut api = Router::new();
     if !state.settings.statics_require_auth {

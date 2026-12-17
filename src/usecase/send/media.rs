@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use super::{
-    SendResponse, base_context, deliver, merge_reply, must_login, required, resolve_mentions,
+    SendResponse, base_context, deliver_media, merge_reply, must_login, required, resolve_mentions,
     resolve_recipient, server_time, validate_allow_reshare, validate_duration, validate_mentions,
     validate_phone_number,
 };
@@ -15,11 +15,13 @@ use crate::{
     error::{ApiError, ApiResult},
     media::{self, Upload, fetch, ffmpeg},
     wa::{
-        jid, proto,
+        self as wa, jid,
+        media::Uploaded,
+        proto,
         sdk::{
             self,
             download::MediaType,
-            media::{AudioOptions, DocumentOptions, VideoOptions},
+            media::{AudioOptions, DocumentOptions, ImageOptions, VideoOptions},
             prelude::Client,
             upload::UploadOptions,
         },
@@ -172,21 +174,51 @@ pub(super) async fn prologue(
     Ok((client, recipient))
 }
 
+/// Upload media for `recipient` (GOWA `uploadMediaForRecipient`): newsletters
+/// get an unencrypted upload with a media handle, everyone else the usual
+/// encrypted one.
 pub(crate) async fn upload(
     client: &Client,
     bytes: Vec<u8>,
     kind: MediaType,
-) -> ApiResult<sdk::upload::UploadResponse> {
-    client
-        .upload(bytes, kind, UploadOptions::default())
-        .await
-        .map_err(|e| {
-            ApiError::new(
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                "UPLOAD_MEDIA_ERROR",
-                e.to_string(),
-            )
-        })
+    recipient: &sdk::Jid,
+) -> ApiResult<Uploaded> {
+    let uploaded = if recipient.server == crate::wa::Server::Newsletter {
+        wa::newsletter::upload(client, bytes, kind)
+            .await
+            .map_err(|e| upload_error(e.to_string()))?
+    } else {
+        client
+            .upload(bytes, kind, UploadOptions::default())
+            .await
+            .map(Uploaded::from)
+            .map_err(|e| upload_error(e.to_string()))?
+    };
+    Ok(uploaded)
+}
+
+fn upload_error(message: String) -> ApiError {
+    ApiError::new(
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        "UPLOAD_MEDIA_ERROR",
+        message,
+    )
+}
+
+/// A built media message and the newsletter media handle of its upload
+/// (pass it to `deliver_media`).
+pub(crate) struct MediaMessage {
+    pub message: proto::Message,
+    pub handle: Option<String>,
+}
+
+impl MediaMessage {
+    fn new(uploaded: &Uploaded, message: proto::Message) -> Self {
+        Self {
+            message,
+            handle: uploaded.handle.clone(),
+        }
+    }
 }
 
 fn boxed(ci: proto::ContextInfo) -> Option<Box<proto::ContextInfo>> {
@@ -208,19 +240,20 @@ pub(crate) async fn prepare_image(
 /// Upload a prepared image and build its message.
 pub(crate) async fn image_message(
     client: &Client,
+    recipient: &sdk::Jid,
     prepared: media::image::PreparedImage,
     caption: &str,
     ci: proto::ContextInfo,
-) -> ApiResult<proto::Message> {
+) -> ApiResult<MediaMessage> {
     let (width, height, thumbnail, mime) = (
         prepared.width,
         prepared.height,
         prepared.thumbnail,
         prepared.mime,
     );
-    let uploaded = upload(client, prepared.bytes, MediaType::Image).await?;
-    let mut message = sdk::media::image_message(uploaded, {
-        let mut o = sdk::media::ImageOptions::default();
+    let uploaded = upload(client, prepared.bytes, MediaType::Image, recipient).await?;
+    let mut message = wa::media::image_message(&uploaded, {
+        let mut o = ImageOptions::default();
         o.caption = Some(caption.to_owned());
         o.mimetype = Some(mime);
         o.jpeg_thumbnail = thumbnail;
@@ -231,7 +264,7 @@ pub(crate) async fn image_message(
         img.width = Some(width);
         img.height = Some(height);
     }
-    Ok(message)
+    Ok(MediaMessage::new(&uploaded, message))
 }
 
 /// Video build options.
@@ -245,10 +278,11 @@ pub(crate) struct VideoBuild<'a> {
 /// Thumbnail, transcode and upload a video and build its message.
 pub(crate) async fn video_message(
     client: &Client,
+    recipient: &sdk::Jid,
     raw: Upload,
     opts: VideoBuild<'_>,
     ci: proto::ContextInfo,
-) -> ApiResult<proto::Message> {
+) -> ApiResult<MediaMessage> {
     if !ffmpeg::available() {
         return Err(ApiError::internal("ffmpeg not installed"));
     }
@@ -272,8 +306,8 @@ pub(crate) async fn video_message(
     };
     let seconds = ffmpeg::duration_secs(&input).await;
     let mime = media::detect_mime(&bytes, &raw.filename);
-    let uploaded = upload(client, bytes, MediaType::Video).await?;
-    Ok(sdk::media::video_message(uploaded, {
+    let uploaded = upload(client, bytes, MediaType::Video, recipient).await?;
+    let message = wa::media::video_message(&uploaded, {
         let mut o = VideoOptions::default();
         o.caption = Some(opts.caption.to_owned());
         o.mimetype = Some(mime);
@@ -282,17 +316,19 @@ pub(crate) async fn video_message(
         o.gif_playback = Some(opts.gif_playback);
         o.context_info = boxed(ci);
         o
-    }))
+    });
+    Ok(MediaMessage::new(&uploaded, message))
 }
 
 /// Upload audio (a voice note when `ptt`: OGG Opus with a waveform) and
 /// build its message.
 pub(crate) async fn audio_message(
     client: &Client,
+    recipient: &sdk::Jid,
     raw: Upload,
     ptt: bool,
     ci: proto::ContextInfo,
-) -> ApiResult<proto::Message> {
+) -> ApiResult<MediaMessage> {
     let mut mime = media::detect_mime(&raw.bytes, &raw.filename);
     let dir = tempfile::tempdir().map_err(ApiError::internal)?;
     let input = write_temp(dir.path(), &raw.filename, &raw.bytes).await?;
@@ -314,8 +350,8 @@ pub(crate) async fn audio_message(
         }
         mime = "audio/ogg; codecs=opus".to_owned();
     }
-    let uploaded = upload(client, bytes, MediaType::Audio).await?;
-    Ok(sdk::media::audio_message(uploaded, {
+    let uploaded = upload(client, bytes, MediaType::Audio, recipient).await?;
+    let message = wa::media::audio_message(&uploaded, {
         let mut o = AudioOptions::default();
         o.mimetype = Some(mime);
         o.duration_seconds = Some(seconds);
@@ -323,7 +359,8 @@ pub(crate) async fn audio_message(
         o.waveform = waveform;
         o.context_info = boxed(ci);
         o
-    }))
+    });
+    Ok(MediaMessage::new(&uploaded, message))
 }
 
 pub async fn send_image(
@@ -374,8 +411,8 @@ pub async fn send_image(
     }
     merge_reply(device, &mut ci, req.reply_message_id.as_deref(), &recipient).await;
 
-    let mut message = image_message(&client, prepared, &req.caption, ci).await?;
-    if let Some(img) = message.image_message.as_option_mut() {
+    let mut built = image_message(&client, &recipient, prepared, &req.caption, ci).await?;
+    if let Some(img) = built.message.image_message.as_option_mut() {
         img.view_once = Some(req.view_once);
     }
 
@@ -384,7 +421,15 @@ pub async fn send_image(
     } else {
         req.caption.as_str()
     };
-    let message_id = deliver(device, &client, &recipient, message, label).await?;
+    let message_id = deliver_media(
+        device,
+        &client,
+        &recipient,
+        built.message,
+        label,
+        built.handle.as_deref(),
+    )
+    .await?;
     Ok(SendResponse {
         status: format!(
             "Message sent to {} (server timestamp: {})",
@@ -440,8 +485,8 @@ pub async fn send_file(
     }
     merge_reply(device, &mut ci, req.reply_message_id.as_deref(), &recipient).await;
 
-    let uploaded = upload(&client, raw.bytes, MediaType::Document).await?;
-    let message = sdk::media::document_message(uploaded, {
+    let uploaded = upload(&client, raw.bytes, MediaType::Document, &recipient).await?;
+    let message = wa::media::document_message(&uploaded, {
         let mut o = DocumentOptions::default();
         o.mimetype = Some(mime);
         o.file_name = Some(raw.filename.clone());
@@ -456,7 +501,15 @@ pub async fn send_file(
     } else {
         req.caption.clone()
     };
-    let message_id = deliver(device, &client, &recipient, message, &label).await?;
+    let message_id = deliver_media(
+        device,
+        &client,
+        &recipient,
+        message,
+        &label,
+        uploaded.handle.as_deref(),
+    )
+    .await?;
     Ok(SendResponse {
         status: format!(
             "Document sent to {} (server timestamp: {})",
@@ -532,8 +585,9 @@ pub async fn send_video(
     }
     merge_reply(device, &mut ci, req.reply_message_id.as_deref(), &recipient).await;
 
-    let mut message = video_message(
+    let mut built = video_message(
         &client,
+        &recipient,
         raw,
         VideoBuild {
             compress: req.compress,
@@ -544,7 +598,7 @@ pub async fn send_video(
         ci,
     )
     .await?;
-    if let Some(v) = message.video_message.as_option_mut() {
+    if let Some(v) = built.message.video_message.as_option_mut() {
         v.view_once = Some(req.view_once);
     }
     let label = if req.caption.is_empty() {
@@ -552,7 +606,15 @@ pub async fn send_video(
     } else {
         req.caption.as_str()
     };
-    let message_id = deliver(device, &client, &recipient, message, label).await?;
+    let message_id = deliver_media(
+        device,
+        &client,
+        &recipient,
+        built.message,
+        label,
+        built.handle.as_deref(),
+    )
+    .await?;
     Ok(SendResponse {
         status: format!(
             "Video sent to {} (server timestamp: {})",
@@ -613,8 +675,16 @@ pub async fn send_audio(
     .await?;
     let mut ci = base_context(req.is_forwarded, req.duration);
     merge_reply(device, &mut ci, req.reply_message_id.as_deref(), &recipient).await;
-    let message = audio_message(&client, raw, req.ptt, ci).await?;
-    let message_id = deliver(device, &client, &recipient, message, "🎵 Audio").await?;
+    let built = audio_message(&client, &recipient, raw, req.ptt, ci).await?;
+    let message_id = deliver_media(
+        device,
+        &client,
+        &recipient,
+        built.message,
+        "🎵 Audio",
+        built.handle.as_deref(),
+    )
+    .await?;
     Ok(SendResponse {
         status: format!(
             "Send audio success {} (server timestamp: {})",

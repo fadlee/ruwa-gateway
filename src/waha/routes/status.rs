@@ -37,6 +37,11 @@ use crate::{
 };
 
 pub const BROADCAST: &str = "status@broadcast";
+
+/// Recipient of status uploads (always encrypted, never a newsletter).
+fn status_jid() -> crate::wa::Jid {
+    BROADCAST.parse().expect("status@broadcast is a valid JID")
+}
 const DEFAULT_BACKGROUND: u32 = 0xFF38_B42F;
 
 pub fn routes() -> Router<Arc<Waha>> {
@@ -234,8 +239,15 @@ async fn image(
     let raw = file_of(&mut body, media::MAX_IMAGE_SIZE).await?;
     let prepared = prepare_image(raw, false, false).await?;
     let caption = body.caption.clone().unwrap_or_default();
-    let message = image_message(&client, prepared, &caption, Default::default()).await?;
-    post_status(&session, &client, &body, message).await
+    let built = image_message(
+        &client,
+        &status_jid(),
+        prepared,
+        &caption,
+        Default::default(),
+    )
+    .await?;
+    post_status(&session, &client, &body, built.message).await
 }
 
 async fn voice(
@@ -249,11 +261,11 @@ async fn voice(
     let session = waha.working(&name).await?;
     let client = must_login(&session.device)?;
     let raw = file_of(&mut body, media::MAX_FILE_SIZE).await?;
-    let mut message = audio_message(&client, raw, true, Default::default()).await?;
-    if let Some(audio) = message.audio_message.as_option_mut() {
+    let mut built = audio_message(&client, &status_jid(), raw, true, Default::default()).await?;
+    if let Some(audio) = built.message.audio_message.as_option_mut() {
         audio.background_argb = Some(argb(body.background_color.as_deref()));
     }
-    post_status(&session, &client, &body, message).await
+    post_status(&session, &client, &body, built.message).await
 }
 
 async fn video(
@@ -268,8 +280,9 @@ async fn video(
     let client = must_login(&session.device)?;
     let raw = file_of(&mut body, media::MAX_VIDEO_SIZE).await?;
     let caption = body.caption.clone().unwrap_or_default();
-    let message = video_message(
+    let built = video_message(
         &client,
+        &status_jid(),
         raw,
         VideoBuild {
             compress: false,
@@ -280,7 +293,7 @@ async fn video(
         Default::default(),
     )
     .await?;
-    post_status(&session, &client, &body, message).await
+    post_status(&session, &client, &body, built.message).await
 }
 
 /// `POST /status/delete` `{id, contacts}`: revoke a posted status.

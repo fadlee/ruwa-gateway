@@ -374,14 +374,37 @@ pub(crate) async fn deliver(
     message: proto::Message,
     text: &str,
 ) -> ApiResult<String> {
-    let mut request = SendRequest::new(recipient, message.clone());
-    if let Ok(pinned) = PINNED.try_with(Clone::clone)
-        && let Ok(id) = crate::wa::sdk::MessageId::new(&pinned.message_id)
-    {
-        request = request.with_options(SendOptions::default().with_message_id(id));
-    }
-    let sent = client.send(request).await.map_err(send_error)?;
-    let message_id = sent.message_id.to_string();
+    deliver_media(device, client, recipient, message, text, None).await
+}
+
+/// [`deliver`] for a media message: `handle` is the newsletter media handle
+/// of its upload (whatsmeow `SendRequestExtra.MediaHandle`), sent as the
+/// stanza's `media_id`. Other recipients ignore it.
+pub(crate) async fn deliver_media(
+    device: &DeviceInstance,
+    client: &Client,
+    recipient: &Jid,
+    message: proto::Message,
+    text: &str,
+    handle: Option<&str>,
+) -> ApiResult<String> {
+    let pinned_id = PINNED
+        .try_with(Clone::clone)
+        .ok()
+        .and_then(|pinned| crate::wa::sdk::MessageId::new(&pinned.message_id).ok());
+    let message_id = match handle.filter(|_| recipient.server == crate::wa::Server::Newsletter) {
+        Some(handle) => crate::wa::newsletter::send(client, recipient, &message, handle, pinned_id)
+            .await
+            .map_err(ApiError::internal)?,
+        None => {
+            let mut request = SendRequest::new(recipient, message.clone());
+            if let Some(id) = pinned_id {
+                request = request.with_options(SendOptions::default().with_message_id(id));
+            }
+            let sent = client.send(request).await.map_err(send_error)?;
+            sent.message_id.to_string()
+        }
+    };
     // whatsmeow waits for the server ack, so a nack (463 …) fails the request.
     if let Some(Some(code)) = device.acks.wait(&message_id, ACK_WAIT).await {
         return Err(nack_error(&code));

@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 use super::{
-    SendResponse, base_context, deliver,
+    SendResponse, base_context, deliver_media,
     media::{SendSettings, is_url, prologue, source, upload},
     merge_reply, required, server_time, validate_duration, validate_phone_number,
 };
@@ -119,16 +119,8 @@ pub async fn send_sticker(
     }
     merge_reply(device, &mut ci, req.reply_message_id.as_deref(), &recipient).await;
 
-    let uploaded = upload(&client, webp, MediaType::Image).await?;
-    let mut sticker = proto::message::StickerMessage::default();
-    sticker.url = Some(uploaded.url);
-    sticker.direct_path = Some(uploaded.direct_path);
-    sticker.mimetype = Some("image/webp".into());
-    sticker.file_length = Some(uploaded.file_length);
-    sticker.file_sha256 = Some(uploaded.file_sha256.to_vec());
-    sticker.file_enc_sha256 = Some(uploaded.file_enc_sha256.to_vec());
-    sticker.media_key = Some(uploaded.media_key.to_vec());
-    sticker.media_key_timestamp = Some(uploaded.media_key_timestamp);
+    let uploaded = upload(&client, webp, MediaType::Image, &recipient).await?;
+    let mut sticker = crate::wa::media::sticker_message(&uploaded);
     sticker.width = Some(width);
     sticker.height = Some(height);
     sticker.is_animated = Some(animated);
@@ -143,7 +135,15 @@ pub async fn send_sticker(
     } else {
         "🎨 Sticker"
     };
-    let message_id = deliver(device, &client, &recipient, message, label).await?;
+    let message_id = deliver_media(
+        device,
+        &client,
+        &recipient,
+        message,
+        label,
+        uploaded.handle.as_deref(),
+    )
+    .await?;
     let status = if animated {
         format!(
             "Animated sticker sent to {} (server timestamp: {})",

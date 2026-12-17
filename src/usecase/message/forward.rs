@@ -9,7 +9,7 @@ use crate::{
     storage::chat::Message,
     usecase::send::server_time,
     wa::{
-        jid, message as msgx, proto,
+        Jid, jid, message as msgx, proto,
         sdk::{prelude::Client, protobuf::MessageField},
     },
 };
@@ -162,13 +162,14 @@ impl MediaRefs {
         }
     }
 
-    fn uploaded(u: &crate::wa::sdk::upload::UploadResponse) -> Self {
+    /// A fresh upload; a newsletter upload has no encryption fields.
+    fn uploaded(u: &crate::wa::media::Uploaded) -> Self {
         Self {
             url: u.url.clone(),
             direct_path: u.direct_path.clone(),
-            media_key: Some(u.media_key.to_vec()),
-            file_sha256: Some(u.file_sha256.to_vec()),
-            file_enc_sha256: Some(u.file_enc_sha256.to_vec()),
+            media_key: u.encryption.as_ref().map(|e| e.media_key.clone()),
+            file_sha256: Some(u.file_sha256.clone()),
+            file_enc_sha256: u.encryption.as_ref().map(|e| e.file_enc_sha256.clone()),
             file_length: u.file_length,
         }
     }
@@ -245,7 +246,7 @@ fn media_message(
 pub(super) fn forward_message(
     m: &Message,
     duration: Option<i64>,
-    upload: Option<(&crate::wa::sdk::upload::UploadResponse, &str)>,
+    upload: Option<(&crate::wa::media::Uploaded, &str)>,
 ) -> ApiResult<proto::Message> {
     let mut ci = proto::ContextInfo::default();
     ci.is_forwarded = Some(true);
@@ -349,12 +350,14 @@ pub(super) async fn download_stored(client: &Client, m: &Message) -> ApiResult<(
     Ok((bytes, mime))
 }
 
-/// GOWA `reuploadForwardMessage`.
+/// GOWA `reuploadForwardMessage`: the message and the newsletter media
+/// handle of the upload.
 async fn reupload_forward(
     client: &Client,
+    recipient: &Jid,
     m: &Message,
     duration: Option<i64>,
-) -> ApiResult<proto::Message> {
+) -> ApiResult<(proto::Message, Option<String>)> {
     use crate::wa::sdk::download::MediaType;
 
     let (bytes, mime) = download_stored(client, m).await.map_err(|e| {
@@ -374,13 +377,14 @@ async fn reupload_forward(
             )));
         }
     };
-    let uploaded = crate::usecase::send::upload(client, bytes, kind)
+    let uploaded = crate::usecase::send::upload(client, bytes, kind, recipient)
         .await
         .map_err(|mut e| {
             e.message = format!("failed to re-upload media: {}", e.message);
             e
         })?;
-    forward_message(m, duration, Some((&uploaded, &mime)))
+    let message = forward_message(m, duration, Some((&uploaded, &mime)))?;
+    Ok((message, uploaded.handle))
 }
 
 /// GOWA `SendForward`: resend a stored message, marked forwarded. Media is
@@ -393,7 +397,7 @@ pub async fn forward(
     account_validation: bool,
 ) -> ApiResult<GenericResponse> {
     use crate::usecase::send::{
-        chat_keys, default_expiration, deliver, validate_duration, validate_phone_number,
+        chat_keys, default_expiration, deliver_media, validate_duration, validate_phone_number,
     };
 
     req.phone = jid::sanitize_phone(&req.phone);
@@ -419,15 +423,34 @@ pub async fn forward(
     let content = forward_content(&message);
     let media = is_forward_media(&message);
 
-    let msg = if req.force_reupload && media {
-        reupload_forward(&client, &message, duration).await?
+    let (msg, handle) = if req.force_reupload && media {
+        reupload_forward(&client, &recipient, &message, duration).await?
     } else {
-        forward_message(&message, duration, None)?
+        (forward_message(&message, duration, None)?, None)
     };
-    let sent = match deliver(device, &client, &recipient, msg, &content).await {
+    let sent = match deliver_media(
+        device,
+        &client,
+        &recipient,
+        msg,
+        &content,
+        handle.as_deref(),
+    )
+    .await
+    {
         Err(error) if media && !req.force_reupload => {
-            match reupload_forward(&client, &message, duration).await {
-                Ok(msg) => deliver(device, &client, &recipient, msg, &content).await,
+            match reupload_forward(&client, &recipient, &message, duration).await {
+                Ok((msg, handle)) => {
+                    deliver_media(
+                        device,
+                        &client,
+                        &recipient,
+                        msg,
+                        &content,
+                        handle.as_deref(),
+                    )
+                    .await
+                }
                 Err(_) => Err(error),
             }
         }

@@ -215,6 +215,9 @@
 
 ## Log
 
+### 2026-12-17 — Rilis `v0.2.1`
+- Patch: flag CLI `ruwa gowa` disamakan dengan GOWA (`--autoreply`, flag pendek, bentuk boolean; lihat entri di bawah). Tanpa perubahan perilaku API. Commit `chore(release): v0.2.1`, tag `v0.2.1`; tag dipasang setelah CI `main` hijau.
+
 ### 2026-12-17 — Flag CLI `ruwa gowa` disamakan dengan GOWA
 - `--autoreply` (GOWA) jadi nama utama; `--auto-reply` (v0.2.0, salah eja sejak scaffold) tetap diterima sebagai alias. Env `WHATSAPP_AUTO_REPLY` tidak berubah.
 - Flag pendek `-p -H -d -b -w`. Semua 17 flag boolean seragam (`num_args = 0..=1`, `default_missing_value = "true"`): `--flag`, `--flag=false`, `--flag false` semuanya valid; sebelumnya campur antara `SetTrue` (tak menerima nilai) dan `Set` (wajib nilai), sehingga `--debug=true` atau `--full-history-sync` tanpa nilai gagal.

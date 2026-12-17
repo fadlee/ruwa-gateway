@@ -448,7 +448,9 @@ pub async fn store_contact<R: Resolver>(
 }
 
 /// GOWA `processHistorySync`: conversations (bootstrap/recent/on-demand)
-/// and push names.
+/// and push names. Unlike GOWA, `FULL` chunks (sent after a full history
+/// pairing, `WHATSAPP_FULL_HISTORY_SYNC`) are stored too, merged like
+/// on-demand ones since they are older than what is already stored.
 pub async fn store_history<R: Resolver>(
     store: &ChatStore,
     r: &R,
@@ -458,8 +460,8 @@ pub async fn store_history<R: Resolver>(
 ) -> anyhow::Result<()> {
     use proto::history_sync::HistorySyncType as T;
     match data.sync_type {
-        T::INITIAL_BOOTSTRAP | T::RECENT | T::ON_DEMAND => {
-            let on_demand = data.sync_type == T::ON_DEMAND;
+        T::INITIAL_BOOTSTRAP | T::RECENT | T::ON_DEMAND | T::FULL => {
+            let on_demand = matches!(data.sync_type, T::ON_DEMAND | T::FULL);
             for conv in &data.conversations {
                 if let Err(error) = store_conversation(store, r, key, own, conv, on_demand).await {
                     tracing::warn!(chat = %conv.id, %error, "failed to store synced conversation");
@@ -960,5 +962,64 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!((eve.name.as_str(), eve.last_message_time), ("Eve", 0));
+    }
+
+    #[tokio::test]
+    async fn full_history_chunks_are_stored_without_moving_activity_back() {
+        use proto::history_sync::HistorySyncType as T;
+        let s = store();
+        let own = parse_jid("628111@s.whatsapp.net").unwrap();
+        let wmi = |id: &str, text: &str, ts: u64| {
+            let mut key = proto::MessageKey::default();
+            key.id = Some(id.into());
+            key.from_me = Some(false);
+            let mut info = proto::WebMessageInfo::default();
+            info.key = MessageField::some(key);
+            info.message = MessageField::some(msgx::conversation(text));
+            info.message_timestamp = Some(ts);
+            let mut h = proto::HistorySyncMsg::default();
+            h.message = MessageField::some(info);
+            h
+        };
+        let conv = |messages, expiration| {
+            let mut c = proto::Conversation::default();
+            c.id = "628777@s.whatsapp.net".into();
+            c.ephemeral_expiration = expiration;
+            c.messages = messages;
+            c
+        };
+        let sync = |kind, c| {
+            let mut data = proto::HistorySync::default();
+            data.sync_type = kind;
+            data.conversations = vec![c];
+            data
+        };
+
+        let recent = sync(
+            T::INITIAL_BOOTSTRAP,
+            conv(vec![wmi("new", "baru", 500)], Some(604_800)),
+        );
+        store_history(&s, &R, KEY, Some(&own), &recent)
+            .await
+            .unwrap();
+        let old = sync(
+            T::FULL,
+            conv(
+                vec![wmi("old1", "lama", 100), wmi("old2", "lama 2", 200)],
+                None,
+            ),
+        );
+        store_history(&s, &R, KEY, Some(&own), &old).await.unwrap();
+
+        let rows = messages(&s, "628777@s.whatsapp.net").await;
+        let ids: Vec<_> = rows.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(rows.len(), 3, "{ids:?}");
+        let chat = s
+            .get_chat(KEY, "628777@s.whatsapp.net")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(chat.last_message_time, 500);
+        assert_eq!(chat.ephemeral_expiration, 604_800);
     }
 }

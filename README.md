@@ -109,6 +109,7 @@ reused. Every env var also has a matching CLI flag (`ruwa-gateway rest --help`).
 | `WHATSAPP_WEBHOOK`, `WHATSAPP_WEBHOOK_SECRET`, `WHATSAPP_WEBHOOK_EVENTS` | Webhook targets, HMAC secret, event filter |
 | `WHATSAPP_PROXY` | Proxy for WhatsApp connections (`http://` or `socks5://`) |
 | `WHATSAPP_VOIP_ENABLED` | Enable the voice call endpoints |
+| `WHATSAPP_FULL_HISTORY_SYNC`, `_DAYS`, `_SIZE_MB` | Ask the phone for the full message history when a device pairs (new pairings only) |
 
 **WAHA mode** (upstream reference: [docs/upstream/waha/waha.env.example](docs/upstream/waha/waha.env.example)):
 `WAHA_API_KEY` (or `WHATSAPP_API_KEY`), `WHATSAPP_API_PORT`, `WHATSAPP_HOOK_URL`, `WHATSAPP_HOOK_EVENTS`,
@@ -133,8 +134,7 @@ reused. Every env var also has a matching CLI flag (`ruwa-gateway rest --help`).
 
 - Chatwoot, MCP server and MCP OAuth, passkey login, PostgreSQL backend.
 - GOWA: `/send/interactive`, `/newsletter/message-updates`, `/newsletter/directory`, and the
-  `newsletter.joined|left|mute` events. The `WHATSAPP_FULL_HISTORY_*` and `WHATSAPP_CHAT_STORAGE` settings
-  are also not supported.
+  `newsletter.joined|left|mute` events. The `WHATSAPP_CHAT_STORAGE` setting is also not supported.
 - WAHA: Apps, API key management, MCP, screenshots, debug endpoints, buttons/lists, channel search.
 
 See [docs/PLAN.md](docs/PLAN.md) for the roadmap.

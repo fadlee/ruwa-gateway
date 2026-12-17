@@ -72,6 +72,20 @@ pub struct DeviceOptions {
     /// Reconnect every paired slot at startup (`ruwa rest`); other modes
     /// start slots themselves.
     pub restore_paired: bool,
+    /// `WHATSAPP_FULL_HISTORY_*`: ask the phone for the full history when a
+    /// slot pairs (`None` = recent history only, the default).
+    pub full_history: Option<FullHistory>,
+}
+
+/// GOWA full history sync (`history_sync_props.go`): pair as `DESKTOP` and
+/// request the full history, bounded by these limits. Only new pairings are
+/// affected; an already paired slot keeps what it got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FullHistory {
+    /// `WHATSAPP_FULL_HISTORY_DAYS` (`FullSyncDaysLimit`).
+    pub days: u32,
+    /// `WHATSAPP_FULL_HISTORY_SIZE_MB` (`FullSyncSizeMbLimit`).
+    pub size_mb: u32,
 }
 
 /// What the device layer reports to an [`Observer`], after its own handling

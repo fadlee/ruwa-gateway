@@ -45,6 +45,34 @@ pub struct Config {
     #[arg(long = "basic-auth", env = "APP_BASIC_AUTH", value_delimiter = ',')]
     pub basic_auth: Vec<String>,
 
+    /// Pair as Desktop and request the FULL message history from the phone
+    /// (new pairings only).
+    #[arg(
+        long = "full-history-sync",
+        env = "WHATSAPP_FULL_HISTORY_SYNC",
+        default_value_t = false,
+        action = clap::ArgAction::Set
+    )]
+    pub full_history_sync: bool,
+
+    /// Days of history requested when full history sync is on (at least 1).
+    #[arg(
+        long = "full-history-days",
+        env = "WHATSAPP_FULL_HISTORY_DAYS",
+        default_value_t = 3650,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub full_history_days: u32,
+
+    /// Size (MB) of history requested when full history sync is on (at least 1).
+    #[arg(
+        long = "full-history-size-mb",
+        env = "WHATSAPP_FULL_HISTORY_SIZE_MB",
+        default_value_t = 10240,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub full_history_size_mb: u32,
+
     /// Allow starting without basic auth on a non-loopback bind.
     #[arg(long, env = "APP_ALLOW_UNAUTHENTICATED", default_value_t = false)]
     pub allow_unauthenticated: bool,
@@ -412,6 +440,15 @@ impl Config {
         Ok(creds)
     }
 
+    /// `WHATSAPP_FULL_HISTORY_*` as device options (`None` when disabled).
+    pub fn full_history(&self) -> Option<crate::device::FullHistory> {
+        self.full_history_sync
+            .then_some(crate::device::FullHistory {
+                days: self.full_history_days,
+                size_mb: self.full_history_size_mb,
+            })
+    }
+
     /// Base path normalised to `""` or `"/segment"` (no trailing slash).
     pub fn normalized_base_path(&self) -> String {
         let trimmed = self.base_path.trim().trim_matches('/');
@@ -559,6 +596,38 @@ mod tests {
     #[test]
     fn rejects_malformed_credential() {
         assert!(cfg(&["--basic-auth", "nocolon"]).validate().is_err());
+    }
+
+    #[test]
+    fn full_history_is_off_by_default_and_validated() {
+        let c = cfg(&[]);
+        assert_eq!(c.full_history(), None);
+        assert_eq!((c.full_history_days, c.full_history_size_mb), (3650, 10240));
+
+        let c = cfg(&[
+            "--full-history-sync",
+            "true",
+            "--full-history-days",
+            "30",
+            "--full-history-size-mb",
+            "512",
+        ]);
+        assert_eq!(
+            c.full_history(),
+            Some(crate::device::FullHistory {
+                days: 30,
+                size_mb: 512
+            })
+        );
+
+        for bad in [
+            ["--full-history-days", "0"],
+            ["--full-history-days", "30d"],
+            ["--full-history-size-mb", "0"],
+        ] {
+            let full = ["ruwa-gateway", "rest", bad[0], bad[1]];
+            assert!(Cli::try_parse_from(full).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

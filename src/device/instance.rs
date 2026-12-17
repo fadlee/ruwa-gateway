@@ -243,7 +243,10 @@ impl DeviceInstance {
 
         let mut builder = Bot::builder()
             .with_backend(store)
-            .with_device_props(DevicePropsOverride::new().with_os(manager.options().os.clone()))
+            .with_device_props(device_props(
+                &manager.options().os,
+                manager.options().full_history,
+            ))
             .with_event_handler(Relay::new(Arc::downgrade(self), manager.event_sender()));
         if let Some(options) = pair {
             builder = builder.with_pair_code(options);
@@ -341,5 +344,60 @@ fn remove_session_files(db: &Path) {
         let mut path = db.as_os_str().to_owned();
         path.push(suffix);
         let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Device properties sent when a slot pairs: the linked-device name, plus
+/// GOWA's full history request (`applyFullHistorySyncProps`) when enabled.
+/// The SDK's default `HistorySyncConfig` capability flags are kept.
+pub(crate) fn device_props(
+    os: &str,
+    full_history: Option<super::FullHistory>,
+) -> DevicePropsOverride {
+    let props = DevicePropsOverride::new().with_os(os.to_owned());
+    let Some(full) = full_history else {
+        return props;
+    };
+    let mut sync = crate::wa::sdk::wacore::store::device::default_history_sync_config();
+    sync.full_sync_days_limit = Some(full.days);
+    sync.full_sync_size_mb_limit = Some(full.size_mb);
+    props
+        .with_platform_type(crate::wa::proto::device_props::PlatformType::DESKTOP)
+        .with_require_full_sync(true)
+        .with_history_sync_config(sync)
+}
+
+#[cfg(test)]
+mod device_props_tests {
+    use super::*;
+    use crate::wa::proto::device_props::PlatformType;
+
+    #[test]
+    fn recent_history_only_sets_the_name() {
+        let p = device_props("Chrome", None);
+        assert_eq!(p.os.as_deref(), Some("Chrome"));
+        assert!(p.platform_type.is_none());
+        assert!(p.require_full_sync.is_none());
+        assert!(p.history_sync_config.is_none());
+    }
+
+    #[test]
+    fn full_history_pairs_as_desktop_with_limits() {
+        let p = device_props(
+            "Chrome",
+            Some(super::super::FullHistory {
+                days: 3650,
+                size_mb: 10240,
+            }),
+        );
+        assert_eq!(p.os.as_deref(), Some("Chrome"));
+        assert_eq!(p.platform_type, Some(PlatformType::DESKTOP));
+        assert_eq!(p.require_full_sync, Some(true));
+        let sync = p.history_sync_config.expect("history sync config");
+        assert_eq!(sync.full_sync_days_limit, Some(3650));
+        assert_eq!(sync.full_sync_size_mb_limit, Some(10240));
+        // The SDK defaults (capability flags) are kept.
+        assert_eq!(sync.inline_initial_payload_in_e2_ee_msg, Some(true));
+        assert_eq!(sync.support_group_history, Some(true));
     }
 }

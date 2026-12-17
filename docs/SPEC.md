@@ -246,6 +246,9 @@ sendiri + diesel postgres untuk registry.
 | `--webhook-include-outgoing` | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING` | `false` (`true` = webhook `message` juga untuk pesan yang dikirim lewat API; di GOWA env ini hanya ada di `.env.example`, tidak dibaca kode) |
 | `--whatsapp-proxy` | `WHATSAPP_PROXY` | — (`socks5://`/`socks5h://`/`http://`/`https://`, boleh `user:pass@`; untuk WebSocket + upload/unduh media; URL dari user tetap langsung; URL tak valid → gagal start) |
 | `--presence-on-connect` | `WHATSAPP_PRESENCE_ON_CONNECT` | `unavailable` |
+| `--full-history-sync` | `WHATSAPP_FULL_HISTORY_SYNC` | `false` (`true` = pairing **baru** sebagai `DESKTOP` dan minta riwayat penuh dari HP; potongan riwayat `FULL` ikut disimpan ke chat storage, beda dari GOWA yang membuangnya) |
+| `--full-history-days` | `WHATSAPP_FULL_HISTORY_DAYS` | `3650` (`FullSyncDaysLimit`; < 1 atau bukan angka → gagal start) |
+| `--full-history-size-mb` | `WHATSAPP_FULL_HISTORY_SIZE_MB` | `10240` (`FullSyncSizeMbLimit`; < 1 atau bukan angka → gagal start) |
 | `--presence-pulse-enabled` | `WHATSAPP_PRESENCE_PULSE_ENABLED` | `true` |
 | `--presence-pulse-interval`, `--presence-pulse-duration` | `WHATSAPP_PRESENCE_PULSE_INTERVAL`, `..._DURATION` | `24h`, `5m` |
 | `--auto-reply` | `WHATSAPP_AUTO_REPLY` | — |

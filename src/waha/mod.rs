@@ -157,6 +157,7 @@ pub async fn run(cfg: WahaConfig) -> anyhow::Result<()> {
                 include_outgoing: true,
                 create_default: false,
                 restore_paired: false,
+                full_history: None,
             },
         },
         Dispatcher::disabled()?,

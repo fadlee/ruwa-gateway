@@ -1471,6 +1471,7 @@ async fn harness(key: ApiKey) -> Harness {
             include_outgoing: true,
             create_default: false,
             restore_paired: false,
+            full_history: None,
         },
         db.clone(),
         Dispatcher::disabled().unwrap(),

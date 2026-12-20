@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Ruwa Gateway</string>
+    <string name="notif_channel_name">Ruwa Gateway Service</string>
+    <string name="notif_channel_desc">Keeps the local WhatsApp gateway server running</string>
+</resources>

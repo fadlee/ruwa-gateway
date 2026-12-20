@@ -3,7 +3,8 @@ name: Release
 # Push a tag `vX.Y.Z` (must match `version` in Cargo.toml) to publish:
 #   - GitHub release with GOWA-style archives:
 #       ruwa-gateway_<ver>_<os>_<arch>.zip + checksums.txt
-#     for linux (amd64, arm64, armv7, 386), darwin (amd64, arm64), windows (amd64, 386)
+#     for linux (amd64, arm64, armv7, 386), darwin (amd64, arm64), windows (amd64, 386),
+#     android (arm64)
 #   - multi-arch (linux/amd64, linux/arm64, linux/arm/v7) image ghcr.io/<owner>/<repo>
 # Run it by hand (workflow_dispatch) to rehearse the build without publishing.
 
@@ -88,6 +89,14 @@ jobs:
             target: i686-pc-windows-msvc
             build: cargo
             docker: false
+          - os: android
+            arch: arm64
+            runner: ubuntu-24.04
+            target: aarch64-linux-android
+            build: ndk
+            ndk_abi: arm64-v8a
+            ndk_platform: 26
+            docker: false
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -96,9 +105,12 @@ jobs:
         if: matrix.os == 'linux' && matrix.build == 'cargo'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools zip
 
-      - name: Install zip (Linux zigbuild)
-        if: matrix.os == 'linux' && matrix.build == 'zigbuild'
+      - name: Install zip (Linux zigbuild / Android ndk)
+        if: (matrix.os == 'linux' && matrix.build == 'zigbuild') || matrix.build == 'ndk'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zip
+
+      - uses: taiki-e/install-action@cargo-ndk
+        if: matrix.build == 'ndk'
 
       - uses: mlugg/setup-zig@v2
         if: matrix.build == 'zigbuild'
@@ -124,6 +136,17 @@ jobs:
       - name: Build (cargo-zigbuild)
         if: matrix.build == 'zigbuild'
         run: cargo zigbuild --release --locked --features bundled --target ${{ matrix.target }}
+
+      - name: Build (cargo-ndk)
+        if: matrix.build == 'ndk'
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          if [ -z "$ANDROID_NDK_HOME" ]; then
+            ANDROID_NDK_HOME="$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n1)"
+            echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
+          fi
+          cargo ndk -t ${{ matrix.ndk_abi }} --platform ${{ matrix.ndk_platform }} -- build --release --locked --features bundled
 
       - name: Package (Unix)
         if: matrix.os != 'windows'

@@ -109,9 +109,6 @@ jobs:
         if: (matrix.os == 'linux' && matrix.build == 'zigbuild') || matrix.build == 'ndk'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zip
 
-      - uses: taiki-e/install-action@cargo-ndk
-        if: matrix.build == 'ndk'
-
       - uses: mlugg/setup-zig@v2
         if: matrix.build == 'zigbuild'
         with:
@@ -137,16 +134,25 @@ jobs:
         if: matrix.build == 'zigbuild'
         run: cargo zigbuild --release --locked --features bundled --target ${{ matrix.target }}
 
-      - name: Build (cargo-ndk)
+      - name: Build (Android NDK)
         if: matrix.build == 'ndk'
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: |
-          if [ -z "$ANDROID_NDK_HOME" ]; then
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
             ANDROID_NDK_HOME="$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n1)"
-            echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME" >> "$GITHUB_ENV"
           fi
-          cargo ndk -t ${{ matrix.ndk_abi }} --platform ${{ matrix.ndk_platform }} -- build --release --locked --features bundled
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          TARGET="${{ matrix.target }}"
+          TARGET_ENV="${TARGET//-/_}"
+          TARGET_ENV_UPPER="$(echo "$TARGET_ENV" | tr '[:lower:]' '[:upper:]')"
+          CLANG="$TOOLCHAIN/${TARGET}${{ matrix.ndk_platform }}-clang"
+          CLANGXX="$TOOLCHAIN/${TARGET}${{ matrix.ndk_platform }}-clang++"
+          export "CC_${TARGET_ENV}=$CLANG"
+          export "CXX_${TARGET_ENV}=$CLANGXX"
+          export "AR_${TARGET_ENV}=$TOOLCHAIN/llvm-ar"
+          export "CARGO_TARGET_${TARGET_ENV_UPPER}_LINKER=$CLANG"
+          cargo build --release --locked --features bundled --target "$TARGET"
 
       - name: Package (Unix)
         if: matrix.os != 'windows'

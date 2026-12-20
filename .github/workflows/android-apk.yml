@@ -1,0 +1,122 @@
+name: Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      binary_run_id:
+        description: "Optional Release workflow run ID containing binary-android-arm64 (leave empty to build from source)"
+        required: false
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  TARGET: aarch64-linux-android
+  NDK_PLATFORM: "26"
+
+jobs:
+  rust-android:
+    name: build libruwa.so (arm64-v8a)
+    if: ${{ !inputs.binary_run_id }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install zip
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zip
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+          targets: ${{ env.TARGET }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ env.TARGET }}
+
+      - name: Build (Android NDK)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: |
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            ANDROID_NDK_HOME="$(ls -d /usr/local/lib/android/sdk/ndk/* | sort -V | tail -n1)"
+          fi
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          TARGET_ENV="${TARGET//-/_}"
+          TARGET_ENV_UPPER="$(echo "$TARGET_ENV" | tr '[:lower:]' '[:upper:]')"
+          CLANG="$TOOLCHAIN/${TARGET}${NDK_PLATFORM}-clang"
+          CLANGXX="$TOOLCHAIN/${TARGET}${NDK_PLATFORM}-clang++"
+          export "CC_${TARGET_ENV}=$CLANG"
+          export "CXX_${TARGET_ENV}=$CLANGXX"
+          export "AR_${TARGET_ENV}=$TOOLCHAIN/llvm-ar"
+          export "CARGO_TARGET_${TARGET_ENV_UPPER}_LINKER=$CLANG"
+          cargo build --release --locked --features bundled --target "$TARGET"
+
+      - name: Stage binary
+        run: |
+          mkdir -p out/arm64-v8a
+          cp "target/${TARGET}/release/ruwa-gateway" out/arm64-v8a/libruwa.so
+          chmod +x out/arm64-v8a/libruwa.so
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libruwa-arm64-v8a
+          if-no-files-found: error
+          path: out/arm64-v8a/libruwa.so
+
+  apk:
+    name: build debug apk
+    needs: [rust-android]
+    if: always() && (needs.rust-android.result == 'success' || needs.rust-android.result == 'skipped')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download binary from build job
+        if: ${{ !inputs.binary_run_id }}
+        uses: actions/download-artifact@v4
+        with:
+          name: libruwa-arm64-v8a
+          path: android/app/src/main/jniLibs/arm64-v8a
+
+      - name: Download binary from existing Release run
+        if: ${{ inputs.binary_run_id }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p /tmp/ruwa-bin android/app/src/main/jniLibs/arm64-v8a
+          gh run download "${{ inputs.binary_run_id }}" \
+            --repo "${{ github.repository }}" \
+            -n binary-android-arm64 \
+            -D /tmp/ruwa-bin
+          unzip -o /tmp/ruwa-bin/ruwa-gateway_*.zip -d /tmp/ruwa-bin/extracted
+          cp /tmp/ruwa-bin/extracted/ruwa-gateway android/app/src/main/jniLibs/arm64-v8a/libruwa.so
+          chmod +x android/app/src/main/jniLibs/arm64-v8a/libruwa.so
+
+      - name: Verify libruwa.so
+        run: |
+          ls -lh android/app/src/main/jniLibs/arm64-v8a/libruwa.so
+          file android/app/src/main/jniLibs/arm64-v8a/libruwa.so
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build Debug APK
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruwa-gateway-android-debug-apk
+          if-no-files-found: error
+          path: android/app/build/outputs/apk/debug/app-debug.apk

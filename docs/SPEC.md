@@ -155,7 +155,11 @@ event `PairingQrCode`.
 Field `phone` menerima: nomor polos (`628xxx`), JID user (`628xxx@s.whatsapp.net`), JID grup
 (`...@g.us`), newsletter (`...@newsletter`), `status@broadcast`. Normalisasi mengikuti
 `pkg/utils` GOWA (strip `+`, spasi, `-`; tambahkan suffix `@s.whatsapp.net` bila polos).
-Validasi `WHATSAPP_ACCOUNT_VALIDATION` → cek `is_on_whatsapp` sebelum kirim.
+Sejak GOWA `v10.6.0` tidak ada lagi `WHATSAPP_ACCOUNT_VALIDATION`: jalur kirim (`/send/*` kecuali
+presence, forward, mention) selalu mencari nomor lewat `is_on_whatsapp` kecuali LID nomor itu sudah
+diketahui, lalu memakai ejaan nomor yang terdaftar (GOWA `registeredRecipient`); nomor tak terdaftar →
+`400 INVALID_JID` `recipient is not on WhatsApp: <nomor>`. Endpoint lain (chat, grup, user, message)
+tidak mencari nomor. `POST /send/chat-presence` memakai LID kontak bila diketahui (GOWA `v10.7.0`).
 
 ## 5. Webhook
 
@@ -176,7 +180,11 @@ Validasi `WHATSAPP_ACCOUNT_VALIDATION` → cek `is_on_whatsapp` sebelum kirim.
 - Konfigurasi global: `WHATSAPP_WEBHOOK` (multi URL dipisah koma), `WHATSAPP_WEBHOOK_SECRET`,
   `WHATSAPP_WEBHOOK_EVENTS`, `WHATSAPP_WEBHOOK_IGNORE_JIDS`, `WHATSAPP_WEBHOOK_INSECURE_SKIP_VERIFY`.
 - Per-device override via `POST /devices` / `/devices/{id}/webhook`.
-- Delivery: async queue per device, retry exponential (GOWA: 5x), timeout 10 detik.
+- Delivery: async per URL, `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` (default 5) dengan timeout
+  `WHATSAPP_WEBHOOK_TIMEOUT` (default 10 detik) per percobaan. Jeda retry = equal jitter GOWA `v10.4.0`:
+  batas atas 1 s berlipat dua sampai 60 s, jeda acak antara setengah batas dan batas (0,5–1, 1–2, 2–4,
+  4–8 s, …). Batas waktu total per URL = jumlah timeout + jumlah batas jeda (65 s dengan default).
+  `WHATSAPP_WEBHOOK_RETRY_DELAY` dihapus: env diabaikan, flag `--webhook-retry-delay` ditolak saat start.
 
 ### 5.2 Mapping event
 
@@ -258,7 +266,7 @@ Aturan flag (mengikuti cobra GOWA): flag pendek `-p` (`--port`), `-H` (`--host`)
 | `--auto-reject-call` | `WHATSAPP_AUTO_REJECT_CALL` | `false` |
 | `--auto-download-media` | `WHATSAPP_AUTO_DOWNLOAD_MEDIA` | `true` |
 | `--ignore-status-media` | `WHATSAPP_IGNORE_STATUS_MEDIA` | `false` (`true` = media status `status@broadcast` tidak diunduh; webhook memuat bentuk `{url, ...}`) |
-| `--account-validation` | `WHATSAPP_ACCOUNT_VALIDATION` | `true` |
+| ~~`--account-validation`~~ | ~~`WHATSAPP_ACCOUNT_VALIDATION`~~ | dihapus (GOWA `v10.6.0`): env diabaikan, flag ditolak saat start |
 | `--db-uri` | `DB_URI` | `file:storages/ruwa.db` (hanya sqlite di v1) |
 
 CLI subcommand: `ruwa-gateway gowa` (mode GOWA; `rest`, nama sebelum v0.2 yang sama dengan GOWA v6+, tetap diterima sebagai alias tersembunyi), `ruwa-gateway waha`, `ruwa-gateway version`.

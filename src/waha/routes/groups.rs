@@ -452,8 +452,7 @@ async fn set_picture(
         .ok_or_else(|| bad(vec!["file should not be empty".into()]))?;
     let session = waha.working(&name).await?;
     let upload = file.load(crate::media::MAX_IMAGE_SIZE).await?;
-    crate::usecase::group::set_photo(&session.device, &ids::to_jid(&id), Some(upload), false)
-        .await?;
+    crate::usecase::group::set_photo(&session.device, &ids::to_jid(&id), Some(upload)).await?;
     session.pictures.forget(&ids::to_jid(&id));
     Ok(Json(json!({"success": true})))
 }

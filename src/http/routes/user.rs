@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use axum::{
     Extension, Router,
-    extract::{Query, State},
+    extract::Query,
     response::Response,
     routing::{get, post},
 };
@@ -54,11 +54,10 @@ async fn check(
 }
 
 async fn info(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Query(q): Query<PhoneQuery>,
 ) -> ApiResult<Response> {
-    let res = user::info(&device, &q.phone, state.settings.account_validation).await?;
+    let res = user::info(&device, &q.phone).await?;
     Ok(response::success("Success get user info", res))
 }
 
@@ -116,20 +115,18 @@ async fn my_blocklist(
 }
 
 async fn block(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(req): Body<user::BlockRequest>,
 ) -> ApiResult<Response> {
-    let res = user::block(&device, req, state.settings.account_validation).await?;
+    let res = user::block(&device, req).await?;
     Ok(response::success("Success block user", res))
 }
 
 async fn unblock(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(req): Body<user::BlockRequest>,
 ) -> ApiResult<Response> {
-    let res = user::unblock(&device, req, state.settings.account_validation).await?;
+    let res = user::unblock(&device, req).await?;
     Ok(response::success("Success unblock user", res))
 }
 
@@ -145,20 +142,18 @@ async fn push_name(
 }
 
 async fn subscribe(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(req): Body<user::SubscribeRequest>,
 ) -> ApiResult<Response> {
-    let res = user::subscribe_presence(&device, req, state.settings.account_validation).await?;
+    let res = user::subscribe_presence(&device, req).await?;
     Ok(response::success("Success subscribe to user presence", res))
 }
 
 async fn avatar(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Query(q): Query<user::AvatarQuery>,
 ) -> ApiResult<Response> {
-    let res = user::avatar(&device, q, state.settings.account_validation).await?;
+    let res = user::avatar(&device, q).await?;
     Ok(response::success("Success get avatar", res))
 }
 
@@ -190,10 +185,9 @@ async fn my_newsletters(
 }
 
 async fn business_profile(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Query(q): Query<PhoneQuery>,
 ) -> ApiResult<Response> {
-    let res = user::business_profile(&device, &q.phone, state.settings.account_validation).await?;
+    let res = user::business_profile(&device, &q.phone).await?;
     Ok(response::success("Success get business profile", res))
 }

@@ -72,7 +72,6 @@ pub async fn pin_message(
     device: &DeviceInstance,
     message_id: &str,
     req: PinMessageRequest,
-    account_validation: bool,
 ) -> ApiResult<GenericResponse> {
     let message_id = message_id.trim();
     let phone = jid::sanitize_phone(&req.phone);
@@ -94,7 +93,7 @@ pub async fn pin_message(
     };
     super::chat::ozzo(errors)?;
     let client = must_login(device)?;
-    let chat = resolve_recipient(&client, &phone, account_validation).await?;
+    let chat = resolve_recipient(&client, &phone).await?;
     let stored = device
         .chats()
         .get_message(&device.storage_partition(), message_id)
@@ -123,7 +122,6 @@ pub async fn unpin_message(
     device: &DeviceInstance,
     message_id: &str,
     req: PhoneRequest,
-    account_validation: bool,
 ) -> ApiResult<GenericResponse> {
     let message_id = message_id.trim();
     let phone = jid::sanitize_phone(&req.phone);
@@ -136,7 +134,7 @@ pub async fn unpin_message(
     }
     super::chat::ozzo(errors)?;
     let client = must_login(device)?;
-    let chat = resolve_recipient(&client, &phone, account_validation).await?;
+    let chat = resolve_recipient(&client, &phone).await?;
     let stored = device
         .chats()
         .get_message(&device.storage_partition(), message_id)
@@ -184,13 +182,9 @@ pub(super) fn require(fields: &[(&'static str, &str)]) -> ApiResult<()> {
 }
 
 /// `MustLogin` + `ValidateJidWithLogin` on the (sanitised) phone.
-pub(super) async fn target(
-    device: &DeviceInstance,
-    phone: &str,
-    account_validation: bool,
-) -> ApiResult<(Arc<Client>, Jid)> {
+pub(super) async fn target(device: &DeviceInstance, phone: &str) -> ApiResult<(Arc<Client>, Jid)> {
     let client = must_login(device)?;
-    let jid = resolve_recipient(&client, phone, account_validation).await?;
+    let jid = resolve_recipient(&client, phone).await?;
     Ok((client, jid))
 }
 
@@ -270,11 +264,10 @@ pub async fn react(
     device: &DeviceInstance,
     message_id: &str,
     mut req: ReactionRequest,
-    account_validation: bool,
 ) -> ApiResult<GenericResponse> {
     req.phone = jid::sanitize_phone(&req.phone);
     require(&[("message_id", message_id), ("phone", &req.phone)])?;
-    let (client, chat) = target(device, &req.phone, account_validation).await?;
+    let (client, chat) = target(device, &req.phone).await?;
     let message = match stored(device, &chat, message_id).await {
         Ok(m) => m,
         Err(error) => {
@@ -304,11 +297,10 @@ pub async fn revoke(
     device: &DeviceInstance,
     message_id: &str,
     mut req: PhoneRequest,
-    account_validation: bool,
 ) -> ApiResult<GenericResponse> {
     req.phone = jid::sanitize_phone(&req.phone);
     require(&[("message_id", message_id), ("phone", &req.phone)])?;
-    let (client, chat) = target(device, &req.phone, account_validation).await?;
+    let (client, chat) = target(device, &req.phone).await?;
     let message = stored(device, &chat, message_id).await.unwrap_or_else(|e| {
         tracing::warn!(id = message_id, error = %e.message, "revoke lookup failed, assuming self-revoke");
         None
@@ -382,11 +374,10 @@ pub async fn delete_for_me(
     device: &DeviceInstance,
     message_id: &str,
     mut req: PhoneRequest,
-    account_validation: bool,
 ) -> ApiResult<()> {
     req.phone = jid::sanitize_phone(&req.phone);
     require(&[("message_id", message_id), ("phone", &req.phone)])?;
-    let (client, chat) = target(device, &req.phone, account_validation).await?;
+    let (client, chat) = target(device, &req.phone).await?;
     let (from_me, sender) = action_scope(device, &client, &chat, message_id).await;
     let target = MessageRef::new(&chat, msg_id(message_id)?, sender.as_ref(), from_me)
         .map_err(ApiError::internal)?;
@@ -404,11 +395,10 @@ pub async fn star(
     message_id: &str,
     mut req: PhoneRequest,
     starred: bool,
-    account_validation: bool,
 ) -> ApiResult<()> {
     req.phone = jid::sanitize_phone(&req.phone);
     require(&[("message_id", message_id), ("phone", &req.phone)])?;
-    let (client, chat) = target(device, &req.phone, account_validation).await?;
+    let (client, chat) = target(device, &req.phone).await?;
     let chat = chat.to_non_ad();
     let (from_me, sender) = action_scope(device, &client, &chat, message_id).await;
     let target = MessageRef::new(&chat, msg_id(message_id)?, sender.as_ref(), from_me)
@@ -428,11 +418,10 @@ pub async fn mark_read(
     device: &DeviceInstance,
     message_id: &str,
     mut req: PhoneRequest,
-    account_validation: bool,
 ) -> ApiResult<GenericResponse> {
     req.phone = jid::sanitize_phone(&req.phone);
     require(&[("message_id", message_id), ("phone", &req.phone)])?;
-    let (client, chat) = target(device, &req.phone, account_validation).await?;
+    let (client, chat) = target(device, &req.phone).await?;
     let mut sender = None;
     if jid::is_group(&chat) {
         let message = stored(device, &chat, message_id)
@@ -488,11 +477,10 @@ pub async fn mark_played(
     device: &DeviceInstance,
     message_id: &str,
     mut req: PhoneRequest,
-    account_validation: bool,
 ) -> ApiResult<GenericResponse> {
     req.phone = jid::sanitize_phone(&req.phone);
     require(&[("message_id", message_id), ("phone", &req.phone)])?;
-    let (client, chat) = target(device, &req.phone, account_validation).await?;
+    let (client, chat) = target(device, &req.phone).await?;
     let message = device
         .chats()
         .get_message(&device.storage_partition(), message_id)

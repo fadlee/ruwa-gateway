@@ -18,11 +18,10 @@ pub async fn manage_participants(
     device: &DeviceInstance,
     req: ParticipantRequest,
     action: Action,
-    account_validation: bool,
 ) -> ApiResult<Vec<ParticipantStatus>> {
     group_and_participants(&req.group_id, &req.participants)?;
     let client = must_login(device)?;
-    let group = group_jid(&client, &req.group_id, account_validation).await?;
+    let group = group_jid(&client, &req.group_id).await?;
     let participants = participants_to_jids(&client, &req.participants).await?;
     let groups = client.groups();
     let changed = match action {
@@ -82,11 +81,10 @@ fn participant_view(
 pub async fn participants(
     device: &DeviceInstance,
     group_id: &str,
-    account_validation: bool,
 ) -> ApiResult<ParticipantsResponse> {
     group_required(group_id)?;
     let client = must_login(device)?;
-    let group = group_jid(&client, group_id, account_validation).await?;
+    let group = group_jid(&client, group_id).await?;
     let meta = client
         .groups()
         .fetch_metadata(&group)
@@ -126,11 +124,10 @@ pub async fn participants(
 pub async fn join_requests(
     device: &DeviceInstance,
     group_id: &str,
-    account_validation: bool,
 ) -> ApiResult<Vec<JoinRequestItem>> {
     group_required(group_id)?;
     let client = must_login(device)?;
-    let group = group_jid(&client, group_id, account_validation).await?;
+    let group = group_jid(&client, group_id).await?;
     let requests = client
         .groups()
         .get_membership_requests(group)
@@ -172,11 +169,10 @@ pub async fn manage_join_requests(
     device: &DeviceInstance,
     req: ParticipantRequest,
     action: RequestAction,
-    account_validation: bool,
 ) -> ApiResult<Vec<ParticipantStatus>> {
     group_and_participants(&req.group_id, &req.participants)?;
     let client = must_login(device)?;
-    let group = group_jid(&client, &req.group_id, account_validation).await?;
+    let group = group_jid(&client, &req.group_id).await?;
     let participants = participants_to_jids(&client, &req.participants).await?;
     let groups = client.groups();
     let changed = match action {

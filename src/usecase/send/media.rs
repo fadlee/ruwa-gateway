@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use super::{
     SendResponse, base_context, deliver_media, merge_reply, must_login, required, resolve_mentions,
-    resolve_recipient, server_time, validate_allow_reshare, validate_duration, validate_mentions,
+    send_recipient, server_time, validate_allow_reshare, validate_duration, validate_mentions,
     validate_phone_number,
 };
 use crate::{
@@ -111,12 +111,43 @@ pub struct AudioRequest {
 /// Request-scoped settings the usecases need.
 #[derive(Debug, Clone, Copy)]
 pub struct SendSettings {
-    pub account_validation: bool,
+    /// Look the recipient up on WhatsApp before sending (GOWA
+    /// `registeredRecipient`); WAHA mode sends as typed.
+    pub lookup_recipient: bool,
+    /// Media URLs follow GOWA `httpURL` (v10.5.0): user information only
+    /// over HTTPS. WAHA mode accepts any HTTP(S) URL.
+    pub strict_urls: bool,
+}
+
+impl SendSettings {
+    /// `ruwa gowa`: every send resolves the registered number (GOWA v10.6.0+).
+    pub const GOWA: Self = Self {
+        lookup_recipient: true,
+        strict_urls: true,
+    };
 }
 
 pub(crate) fn is_url(s: &str) -> bool {
     reqwest::Url::parse(s)
         .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host().is_some())
+}
+
+/// GOWA `httpURL` (v10.5.0): an HTTP(S) URL whose user information, if any,
+/// travels over HTTPS only.
+pub(crate) fn is_http_url(s: &str) -> bool {
+    is_url(s)
+        && (s
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+            || !has_userinfo(s))
+}
+
+/// Whether the authority of `scheme://authority/...` carries `user@`
+/// (Go `url.URL.User != nil`, an empty `@` included).
+fn has_userinfo(s: &str) -> bool {
+    let rest = s.split_once("://").map_or(s, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    authority.contains('@')
 }
 
 /// `either <File> or <FileURL> must be provided` + URL checks.
@@ -125,6 +156,7 @@ fn validate_source(
     url: Option<&str>,
     file_label: &str,
     url_label: &str,
+    strict: bool,
 ) -> ApiResult<()> {
     if file.is_none() && url.is_none_or(str::is_empty) {
         return Err(ApiError::validation(format!(
@@ -135,7 +167,12 @@ fn validate_source(
         if url.is_empty() {
             return Err(ApiError::validation(format!("{url_label} cannot be empty")));
         }
-        if !is_url(url) {
+        let valid = if strict {
+            is_http_url(url)
+        } else {
+            is_url(url)
+        };
+        if !valid {
             return Err(ApiError::validation(format!(
                 "{url_label} must be a valid URL"
             )));
@@ -170,7 +207,7 @@ pub(super) async fn prologue(
     settings: SendSettings,
 ) -> ApiResult<(std::sync::Arc<Client>, sdk::Jid)> {
     let client = must_login(device)?;
-    let recipient = resolve_recipient(&client, phone, settings.account_validation).await?;
+    let recipient = send_recipient(&client, phone, settings.lookup_recipient).await?;
     Ok((client, recipient))
 }
 
@@ -372,7 +409,13 @@ pub async fn send_image(
     req.phone = jid::sanitize_phone(&req.phone);
     required(&[("phone", &req.phone)])?;
     validate_phone_number(&req.phone)?;
-    validate_source(file.as_ref(), req.image_url.as_deref(), "Image", "ImageURL")?;
+    validate_source(
+        file.as_ref(),
+        req.image_url.as_deref(),
+        "Image",
+        "ImageURL",
+        settings.strict_urls,
+    )?;
     if let Some(f) = &file
         && !matches!(
             f.content_type.as_str(),
@@ -403,7 +446,7 @@ pub async fn send_image(
         &req.caption,
         &req.mentions,
         &recipient,
-        settings.account_validation,
+        settings.lookup_recipient,
     )
     .await;
     if !mentions.is_empty() {
@@ -450,7 +493,13 @@ pub async fn send_file(
     req.phone = jid::sanitize_phone(&req.phone);
     required(&[("phone", &req.phone)])?;
     validate_phone_number(&req.phone)?;
-    validate_source(file.as_ref(), req.file_url.as_deref(), "File", "FileURL")?;
+    validate_source(
+        file.as_ref(),
+        req.file_url.as_deref(),
+        "File",
+        "FileURL",
+        settings.strict_urls,
+    )?;
     if let Some(f) = &file
         && f.bytes.len() > media::MAX_FILE_SIZE
     {
@@ -477,7 +526,7 @@ pub async fn send_file(
         &req.caption,
         &req.mentions,
         &recipient,
-        settings.account_validation,
+        settings.lookup_recipient,
     )
     .await;
     if !mentions.is_empty() {
@@ -542,7 +591,13 @@ pub async fn send_video(
     req.phone = jid::sanitize_phone(&req.phone);
     required(&[("phone", &req.phone)])?;
     validate_phone_number(&req.phone)?;
-    validate_source(file.as_ref(), req.video_url.as_deref(), "Video", "VideoURL")?;
+    validate_source(
+        file.as_ref(),
+        req.video_url.as_deref(),
+        "Video",
+        "VideoURL",
+        settings.strict_urls,
+    )?;
     if let Some(f) = &file {
         if !matches!(
             f.content_type.as_str(),
@@ -577,7 +632,7 @@ pub async fn send_video(
         &req.caption,
         &req.mentions,
         &recipient,
-        settings.account_validation,
+        settings.lookup_recipient,
     )
     .await;
     if !mentions.is_empty() {
@@ -654,7 +709,13 @@ pub async fn send_audio(
     req.phone = jid::sanitize_phone(&req.phone);
     required(&[("phone", &req.phone)])?;
     validate_phone_number(&req.phone)?;
-    validate_source(file.as_ref(), req.audio_url.as_deref(), "Audio", "AudioURL")?;
+    validate_source(
+        file.as_ref(),
+        req.audio_url.as_deref(),
+        "Audio",
+        "AudioURL",
+        settings.strict_urls,
+    )?;
     if let Some(f) = &file
         && !AUDIO_MIMES.contains(&f.content_type.as_str())
     {
@@ -703,19 +764,41 @@ mod tests {
     #[test]
     fn source_validation_messages() {
         assert_eq!(
-            validate_source(None, None, "Image", "ImageURL")
+            validate_source(None, None, "Image", "ImageURL", true)
                 .unwrap_err()
                 .message,
             "either Image or ImageURL must be provided"
         );
         assert_eq!(
-            validate_source(None, Some("nope"), "Image", "ImageURL")
+            validate_source(None, Some("nope"), "Image", "ImageURL", true)
                 .unwrap_err()
                 .message,
             "ImageURL must be a valid URL"
         );
-        assert!(validate_source(None, Some("https://x.y/a.png"), "Image", "ImageURL").is_ok());
-        assert!(validate_source(Some(&Upload::default()), None, "Image", "ImageURL").is_ok());
+        assert!(
+            validate_source(None, Some("https://x.y/a.png"), "Image", "ImageURL", true).is_ok()
+        );
+        assert!(validate_source(Some(&Upload::default()), None, "Image", "ImageURL", true).is_ok());
+        assert!(is_http_url("http://x.y/a.png"));
+        assert!(is_http_url("HTTPS://u@x.y/"));
+        assert!(!is_http_url("http://u@x.y/"));
+        assert!(!is_http_url("http://@x.y/"));
+        assert!(is_http_url("http://x.y/a@b.png?c=d@e"));
+        assert!(!is_http_url("ftp://x.y/a.png"));
+        // GOWA v10.5.0: credentials only over HTTPS; WAHA mode is lenient.
+        let creds = Some("http://u:p@x.y/a.png");
+        assert!(validate_source(None, creds, "Image", "ImageURL", true).is_err());
+        assert!(validate_source(None, creds, "Image", "ImageURL", false).is_ok());
+        assert!(
+            validate_source(
+                None,
+                Some("https://u:p@x.y/a.png"),
+                "Image",
+                "ImageURL",
+                true
+            )
+            .is_ok()
+        );
     }
 
     #[test]

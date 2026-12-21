@@ -46,130 +46,86 @@ fn ok(res: GenericResponse) -> Response {
     response::success(res.status.clone(), res)
 }
 
-fn validation(state: &AppState) -> bool {
-    state.settings.account_validation
-}
-
 async fn react(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Path(id): Path<String>,
     Body(req): Body<ReactionRequest>,
 ) -> ApiResult<Response> {
-    Ok(ok(
-        message::react(&device, &id, req, validation(&state)).await?
-    ))
+    Ok(ok(message::react(&device, &id, req).await?))
 }
 
 async fn revoke(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Path(id): Path<String>,
     Body(req): Body<PhoneRequest>,
 ) -> ApiResult<Response> {
-    Ok(ok(
-        message::revoke(&device, &id, req, validation(&state)).await?
-    ))
+    Ok(ok(message::revoke(&device, &id, req).await?))
 }
 
 async fn delete(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Path(id): Path<String>,
     Body(req): Body<PhoneRequest>,
 ) -> ApiResult<Response> {
-    message::delete_for_me(&device, &id, req, validation(&state)).await?;
+    message::delete_for_me(&device, &id, req).await?;
     Ok(response::success("Message deleted successfully", ()))
 }
 
 async fn update(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Path(id): Path<String>,
     Body(req): Body<UpdateRequest>,
 ) -> ApiResult<Response> {
-    Ok(ok(
-        message::update(&device, &id, req, validation(&state)).await?
-    ))
+    Ok(ok(message::update(&device, &id, req).await?))
 }
 
 async fn pin(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Path(id): Path<String>,
     Body(req): Body<PinMessageRequest>,
 ) -> ApiResult<Response> {
-    Ok(ok(message::pin_message(
-        &device,
-        &id,
-        req,
-        validation(&state),
-    )
-    .await?))
+    Ok(ok(message::pin_message(&device, &id, req).await?))
 }
 
 async fn unpin(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Path(id): Path<String>,
     Body(req): Body<PhoneRequest>,
 ) -> ApiResult<Response> {
-    Ok(ok(message::unpin_message(
-        &device,
-        &id,
-        req,
-        validation(&state),
-    )
-    .await?))
+    Ok(ok(message::unpin_message(&device, &id, req).await?))
 }
 
 async fn read(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Path(id): Path<String>,
     Body(req): Body<PhoneRequest>,
 ) -> ApiResult<Response> {
-    Ok(ok(message::mark_read(
-        &device,
-        &id,
-        req,
-        validation(&state),
-    )
-    .await?))
+    Ok(ok(message::mark_read(&device, &id, req).await?))
 }
 
 async fn played(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Path(id): Path<String>,
     Body(req): Body<PhoneRequest>,
 ) -> ApiResult<Response> {
-    Ok(ok(message::mark_played(
-        &device,
-        &id,
-        req,
-        validation(&state),
-    )
-    .await?))
+    Ok(ok(message::mark_played(&device, &id, req).await?))
 }
 
 async fn star(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Path(id): Path<String>,
     Body(req): Body<PhoneRequest>,
 ) -> ApiResult<Response> {
-    message::star(&device, &id, req, true, validation(&state)).await?;
+    message::star(&device, &id, req, true).await?;
     Ok(response::success("Starred message successfully", ()))
 }
 
 async fn unstar(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Path(id): Path<String>,
     Body(req): Body<PhoneRequest>,
 ) -> ApiResult<Response> {
-    message::star(&device, &id, req, false, validation(&state)).await?;
+    message::star(&device, &id, req, false).await?;
     Ok(response::success("Unstarred message successfully", ()))
 }
 
@@ -202,9 +158,13 @@ async fn forward(
         )
         .await;
     }
-    Ok(ok(
-        message::forward(&device, &id, req, validation(&state)).await?
-    ))
+    Ok(ok(message::forward(
+        &device,
+        &id,
+        req,
+        crate::usecase::send::SendSettings::GOWA.lookup_recipient,
+    )
+    .await?))
 }
 
 /// Go `url.PathEscape` (path segment): unreserved and `$&+,:;=@` stay.
@@ -249,7 +209,7 @@ async fn download(
 ) -> ApiResult<Response> {
     let phone = q.get("phone").cloned().unwrap_or_default();
     let media_dir = state.devices.options().media_dir.clone();
-    let mut res = message::download(&device, &id, &phone, &media_dir, validation(&state)).await?;
+    let mut res = message::download(&device, &id, &phone, &media_dir).await?;
     if res.file_url.is_empty()
         && let Some(path) = public_static_path(&res.file_path)
     {

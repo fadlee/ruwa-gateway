@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::LazyLock};
 
 use axum::{
     Extension, Router,
-    extract::{Query, State},
+    extract::Query,
     http::{
         StatusCode,
         header::{CONTENT_DISPOSITION, CONTENT_TYPE},
@@ -77,10 +77,6 @@ fn require_group_id(group_id: &str) -> ApiResult<()> {
     Ok(())
 }
 
-fn av(state: &AppState) -> bool {
-    state.settings.account_validation
-}
-
 async fn create(
     Extension(Device(device)): Extension<Device>,
     Body(req): Body<CreateRequest>,
@@ -111,22 +107,17 @@ async fn info_from_link(
     Ok(response::success("Success get group info from link", res))
 }
 
-async fn info(
-    State(state): State<AppState>,
-    Extension(Device(device)): Extension<Device>,
-    Query(q): Q,
-) -> ApiResult<Response> {
-    let res = g::info(&device, &q_group(&q), av(&state)).await?;
+async fn info(Extension(Device(device)): Extension<Device>, Query(q): Q) -> ApiResult<Response> {
+    let res = g::info(&device, &q_group(&q)).await?;
     Ok(response::success("Success get group info", res))
 }
 
 async fn leave(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(mut req): Body<LeaveRequest>,
 ) -> ApiResult<Response> {
     req.group_id = sanitize_phone(&req.group_id);
-    g::leave(&device, req, av(&state)).await?;
+    g::leave(&device, req).await?;
     Ok(response::success(
         "Success leave group",
         serde_json::Value::Null,
@@ -134,14 +125,13 @@ async fn leave(
 }
 
 async fn participants(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Query(q): Q,
 ) -> ApiResult<Response> {
     let (limit, offset) = crate::http::pagination::parse_collection_page(&q)?;
     let group_id = q_group(&q);
     require_group_id(&group_id)?;
-    let res = g::participants(&device, &group_id, av(&state)).await?;
+    let res = g::participants(&device, &group_id).await?;
     let page = crate::http::pagination::paginate(res.participants, limit, offset);
     Ok(response::success(
         "Success getting group participants",
@@ -194,14 +184,10 @@ fn csv_row(fields: &[&str]) -> String {
     line
 }
 
-async fn export(
-    State(state): State<AppState>,
-    Extension(Device(device)): Extension<Device>,
-    Query(q): Q,
-) -> ApiResult<Response> {
+async fn export(Extension(Device(device)): Extension<Device>, Query(q): Q) -> ApiResult<Response> {
     let group_id = q_group(&q);
     require_group_id(&group_id)?;
-    let res = g::participants(&device, &group_id, av(&state)).await?;
+    let res = g::participants(&device, &group_id).await?;
 
     let mut csv = csv_row(&[
         "participant_jid",
@@ -241,54 +227,35 @@ async fn export(
 }
 
 async fn manage(
-    state: &AppState,
     device: &crate::device::DeviceInstance,
     mut req: ParticipantRequest,
     action: Action,
     message: &'static str,
 ) -> ApiResult<Response> {
     req.group_id = sanitize_phone(&req.group_id);
-    let res = g::manage_participants(device, req, action, av(state)).await?;
+    let res = g::manage_participants(device, req, action).await?;
     Ok(response::success(message, res))
 }
 
 async fn add(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(req): Body<ParticipantRequest>,
 ) -> ApiResult<Response> {
-    manage(
-        &state,
-        &device,
-        req,
-        Action::Add,
-        "Success add participants",
-    )
-    .await
+    manage(&device, req, Action::Add, "Success add participants").await
 }
 
 async fn remove(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(req): Body<ParticipantRequest>,
 ) -> ApiResult<Response> {
-    manage(
-        &state,
-        &device,
-        req,
-        Action::Remove,
-        "Success delete participants",
-    )
-    .await
+    manage(&device, req, Action::Remove, "Success delete participants").await
 }
 
 async fn promote(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(req): Body<ParticipantRequest>,
 ) -> ApiResult<Response> {
     manage(
-        &state,
         &device,
         req,
         Action::Promote,
@@ -298,29 +265,20 @@ async fn promote(
 }
 
 async fn demote(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(req): Body<ParticipantRequest>,
 ) -> ApiResult<Response> {
-    manage(
-        &state,
-        &device,
-        req,
-        Action::Demote,
-        "Success demote participants",
-    )
-    .await
+    manage(&device, req, Action::Demote, "Success demote participants").await
 }
 
 async fn requests(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Query(q): Q,
 ) -> ApiResult<Response> {
     let (limit, offset) = crate::http::pagination::parse_collection_page(&q)?;
     let group_id = q_group(&q);
     require_group_id(&group_id)?;
-    let res = g::join_requests(&device, &group_id, av(&state)).await?;
+    let res = g::join_requests(&device, &group_id).await?;
     Ok(response::success(
         "Success getting list requested participants",
         crate::http::pagination::paginate(res, limit, offset),
@@ -328,24 +286,21 @@ async fn requests(
 }
 
 async fn manage_requests(
-    state: &AppState,
     device: &crate::device::DeviceInstance,
     mut req: ParticipantRequest,
     action: RequestAction,
     message: &'static str,
 ) -> ApiResult<Response> {
     req.group_id = sanitize_phone(&req.group_id);
-    let res = g::manage_join_requests(device, req, action, av(state)).await?;
+    let res = g::manage_join_requests(device, req, action).await?;
     Ok(response::success(message, res))
 }
 
 async fn approve(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(req): Body<ParticipantRequest>,
 ) -> ApiResult<Response> {
     manage_requests(
-        &state,
         &device,
         req,
         RequestAction::Approve,
@@ -355,12 +310,10 @@ async fn approve(
 }
 
 async fn reject(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(req): Body<ParticipantRequest>,
 ) -> ApiResult<Response> {
     manage_requests(
-        &state,
         &device,
         req,
         RequestAction::Reject,
@@ -376,7 +329,6 @@ struct PhotoForm {
 }
 
 async fn photo(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     mut body: Payload<PhotoForm>,
 ) -> ApiResult<Response> {
@@ -392,7 +344,7 @@ async fn photo(
         })?;
     }
     let removing = upload.is_none();
-    let picture_id = g::set_photo(&device, &group_id, upload, av(&state)).await?;
+    let picture_id = g::set_photo(&device, &group_id, upload).await?;
     let message = if removing {
         "Success remove group photo"
     } else {
@@ -408,13 +360,12 @@ async fn photo(
 }
 
 async fn name(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(mut req): Body<NameRequest>,
 ) -> ApiResult<Response> {
     req.group_id = sanitize_phone(&req.group_id);
     let new_name = req.name.clone();
-    g::set_name(&device, req, av(&state)).await?;
+    g::set_name(&device, req).await?;
     Ok(response::success(
         format!("Success update group name to '{new_name}'"),
         serde_json::Value::Null,
@@ -422,7 +373,6 @@ async fn name(
 }
 
 async fn locked(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(mut req): Body<LockedRequest>,
 ) -> ApiResult<Response> {
@@ -432,12 +382,11 @@ async fn locked(
     } else {
         "Success set group as unlocked"
     };
-    g::set_locked(&device, req, av(&state)).await?;
+    g::set_locked(&device, req).await?;
     Ok(response::success(message, serde_json::Value::Null))
 }
 
 async fn announce(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(mut req): Body<AnnounceRequest>,
 ) -> ApiResult<Response> {
@@ -447,12 +396,11 @@ async fn announce(
     } else {
         "Success disable announce mode"
     };
-    g::set_announce(&device, req, av(&state)).await?;
+    g::set_announce(&device, req).await?;
     Ok(response::success(message, serde_json::Value::Null))
 }
 
 async fn topic(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Body(mut req): Body<TopicRequest>,
 ) -> ApiResult<Response> {
@@ -462,12 +410,11 @@ async fn topic(
     } else {
         "Success update group topic"
     };
-    g::set_topic(&device, req, av(&state)).await?;
+    g::set_topic(&device, req).await?;
     Ok(response::success(message, serde_json::Value::Null))
 }
 
 async fn invite_link(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     Query(q): Q,
 ) -> ApiResult<Response> {
@@ -475,7 +422,7 @@ async fn invite_link(
         q.get("reset").map(String::as_str),
         Some("1" | "t" | "T" | "TRUE" | "true" | "True")
     );
-    let res = g::invite_link(&device, &q_group(&q), reset, av(&state)).await?;
+    let res = g::invite_link(&device, &q_group(&q), reset).await?;
     Ok(response::success("Success get group invite link", res))
 }
 

@@ -228,7 +228,7 @@ pub(super) fn group_and_participants(group_id: &str, list: &[String]) -> ApiResu
 }
 
 /// GOWA `participantToJID`: always `@s.whatsapp.net`, always checked against
-/// WhatsApp (independent of `WHATSAPP_ACCOUNT_VALIDATION`), duplicates dropped.
+/// WhatsApp, unlike other non-send paths since GOWA v10.6.0; duplicates dropped.
 pub(super) async fn participants_to_jids(client: &Client, raw: &[String]) -> ApiResult<Vec<Jid>> {
     let mut out: Vec<Jid> = Vec::new();
     for participant in raw {
@@ -263,12 +263,8 @@ pub(super) async fn participants_to_jids(client: &Client, raw: &[String]) -> Api
 }
 
 /// `ValidateJidWithLogin` for a group id (login is checked by the caller).
-pub(super) async fn group_jid(
-    client: &Client,
-    raw: &str,
-    account_validation: bool,
-) -> ApiResult<Jid> {
-    resolve_recipient(client, raw, account_validation).await
+pub(super) async fn group_jid(client: &Client, raw: &str) -> ApiResult<Jid> {
+    resolve_recipient(client, raw).await
 }
 
 /// GOWA `ResolveLIDToPhone`: the phone JID for a LID when known.
@@ -322,14 +318,10 @@ pub async fn join_with_link(device: &DeviceInstance, req: JoinRequest) -> ApiRes
     })
 }
 
-pub async fn leave(
-    device: &DeviceInstance,
-    req: LeaveRequest,
-    account_validation: bool,
-) -> ApiResult<()> {
+pub async fn leave(device: &DeviceInstance, req: LeaveRequest) -> ApiResult<()> {
     group_required(&req.group_id)?;
     let client = must_login(device)?;
-    let group = group_jid(&client, &req.group_id, account_validation).await?;
+    let group = group_jid(&client, &req.group_id).await?;
     client
         .groups()
         .leave(group)
@@ -396,11 +388,10 @@ pub async fn invite_link(
     device: &DeviceInstance,
     group_id: &str,
     reset: bool,
-    account_validation: bool,
 ) -> ApiResult<InviteLink> {
     group_required(group_id)?;
     let client = must_login(device)?;
-    let group = group_jid(&client, group_id, account_validation).await?;
+    let group = group_jid(&client, group_id).await?;
     let link = client
         .groups()
         .get_invite_link(group, reset)

@@ -12,7 +12,7 @@ pub use media::{
     send_image, send_video,
 };
 pub(crate) use media::{
-    VideoBuild, audio_message, image_message, is_url, prepare_image, upload, video_message,
+    VideoBuild, audio_message, image_message, is_http_url, prepare_image, upload, video_message,
 };
 pub use poll::{PollRequest, send_poll};
 pub use presence::{ChatPresenceRequest, PresenceRequest, send_chat_presence, send_presence};
@@ -182,60 +182,122 @@ pub(crate) fn must_login(device: &DeviceInstance) -> ApiResult<Arc<Client>> {
     Ok(client)
 }
 
-/// GOWA `ValidateJidWithLogin` (minus `MustLogin`, done once per request).
-pub(crate) async fn resolve_recipient(
-    client: &Client,
-    raw: &str,
-    account_validation: bool,
-) -> ApiResult<Jid> {
+/// GOWA `ValidateJidWithLogin` (minus `MustLogin`, done once per request):
+/// parse, and map a known `@lid` to its phone JID. Since GOWA v10.6.0 this
+/// never asks WhatsApp whether the number exists.
+pub(crate) async fn resolve_recipient(client: &Client, raw: &str) -> ApiResult<Jid> {
     let parsed = parse_jid(raw).map_err(ApiError::internal)?;
-    if parsed.is_lid() {
-        if let Ok(Some(entry)) = client.get_lid_pn_entry(&parsed.to_non_ad()).await {
-            return Ok(Jid::pn(&*entry.phone_number));
-        }
-        return Ok(parsed);
+    if parsed.is_lid()
+        && let Ok(Some(entry)) = client.get_lid_pn_entry(&parsed.to_non_ad()).await
+    {
+        return Ok(Jid::pn(&*entry.phone_number));
     }
-    if !account_validation || !jid::is_pn_user(&parsed) {
-        return Ok(parsed);
-    }
-    let bare = Jid::pn(parsed.user.trim_start_matches('+'));
-    let results = client
-        .contacts()
-        .is_on_whatsapp(std::slice::from_ref(&bare))
-        .await
-        .map_err(|e| {
-            ApiError::internal(format!("failed to check {} on WhatsApp: {e}", bare.user))
-        })?;
-    match results.into_iter().find(|r| r.is_registered) {
-        Some(found) => Ok(found.jid.to_non_ad()),
-        None => Err(ApiError::invalid_jid(format!(
-            "Phone {raw} is not on whatsapp"
-        ))),
-    }
+    Ok(parsed)
 }
 
+/// GOWA `resolveRecipient` for sends: [`resolve_recipient`], then, when
+/// `lookup` is set, the number WhatsApp actually delivers to
+/// ([`registered_recipient`]). WAHA mode sends without the lookup.
+pub(crate) async fn send_recipient(client: &Client, raw: &str, lookup: bool) -> ApiResult<Jid> {
+    let jid = resolve_recipient(client, raw).await?;
+    if !lookup {
+        return Ok(jid);
+    }
+    registered_recipient(client, &jid)
+        .await
+        .map_err(|e| match e {
+            Lookup::NotOnWhatsApp(user) => ApiError::invalid_jid(not_on_whatsapp(&user)),
+            Lookup::Failed(message) => ApiError::internal(message),
+        })
+}
+
+/// whatsmeow `ErrRecipientNotOnWhatsApp` wrapped as GOWA does.
+fn not_on_whatsapp(user: &str) -> String {
+    format!("recipient is not on WhatsApp: {user}")
+}
+
+/// Why [`registered_recipient`] gave no JID.
+#[derive(Debug)]
+pub(crate) enum Lookup {
+    NotOnWhatsApp(String),
+    Failed(String),
+}
+
+/// GOWA `registeredRecipient`: the phone JID WhatsApp delivers to. The lookup
+/// also answers with the spelling the account registered (Brazil's ninth
+/// digit, Mexico's 521 vs 52). A number with a known LID costs no lookup.
+pub(crate) async fn registered_recipient(client: &Client, jid: &Jid) -> Result<Jid, Lookup> {
+    if !jid::is_pn_user(jid) {
+        return Ok(jid.clone());
+    }
+    let bare = Jid::pn(jid.user.trim_start_matches('+'));
+    if bare.user.is_empty() {
+        return Err(Lookup::NotOnWhatsApp(bare.user.to_string()));
+    }
+    if let Ok(Some(_)) = client.get_lid_pn_entry(&bare).await {
+        return Ok(jid.clone());
+    }
+    let results = tokio::time::timeout(
+        LOOKUP_TIMEOUT,
+        client
+            .contacts()
+            .is_on_whatsapp(std::slice::from_ref(&bare)),
+    )
+    .await
+    .map_err(|_| {
+        Lookup::Failed(format!(
+            "failed to check {} on WhatsApp: timed out",
+            bare.user
+        ))
+    })?
+    .map_err(|e| Lookup::Failed(format!("failed to check {} on WhatsApp: {e}", bare.user)))?;
+    results
+        .into_iter()
+        .filter(|r| r.is_registered)
+        .find_map(|r| {
+            r.pn_jid
+                .filter(jid::is_pn_user)
+                .or_else(|| jid::is_pn_user(&r.jid).then_some(r.jid))
+        })
+        .map(|found| found.to_non_ad())
+        .ok_or_else(|| Lookup::NotOnWhatsApp(bare.user.to_string()))
+}
+
+/// GOWA `ResolveOnWhatsapp` bounds each lookup at 10 s.
+const LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// GOWA `mentionLookupBudget`: all mention lookups of one send share it.
+const MENTION_LOOKUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Text `@<digits>` mentions plus explicit ones (GOWA `resolveMentions`).
+/// A mention only tags someone: with `lookup`, a number WhatsApp reports as
+/// unregistered is dropped, but a failed or timed-out lookup keeps it as typed.
 pub(crate) async fn resolve_mentions(
     client: &Client,
     text: &str,
     explicit: &[String],
     recipient: &Jid,
-    account_validation: bool,
+    lookup: bool,
 ) -> Vec<String> {
     static RE: std::sync::LazyLock<Regex> =
         std::sync::LazyLock::new(|| Regex::new(r"@(\d+)").unwrap());
+    let input: Vec<&str> = RE
+        .captures_iter(text)
+        .map(|cap| cap.get(1).map_or("", |m| m.as_str()))
+        .chain(explicit.iter().map(String::as_str))
+        .collect();
+    let deadline = tokio::time::Instant::now() + MENTION_LOOKUP_BUDGET;
     let mut out: Vec<String> = Vec::new();
     let push = |jid: String, out: &mut Vec<String>| {
         if !out.contains(&jid) {
             out.push(jid);
         }
     };
-    for cap in RE.captures_iter(text) {
-        if let Ok(jid) = resolve_recipient(client, &cap[1], account_validation).await {
-            push(jid.to_string(), &mut out);
+    let mut seen: Vec<&str> = Vec::new();
+    for mention in input {
+        if seen.contains(&mention) {
+            continue;
         }
-    }
-    for mention in explicit {
+        seen.push(mention);
         if mention == EVERYONE {
             if jid::is_group(recipient)
                 && let Ok(meta) = client.groups().fetch_metadata(recipient).await
@@ -246,9 +308,17 @@ pub(crate) async fn resolve_mentions(
             }
             continue;
         }
-        if let Ok(jid) = resolve_recipient(client, mention, account_validation).await {
-            push(jid.to_string(), &mut out);
+        let Ok(mut jid) = resolve_recipient(client, mention).await else {
+            continue;
+        };
+        if lookup {
+            match tokio::time::timeout_at(deadline, registered_recipient(client, &jid)).await {
+                Ok(Ok(registered)) => jid = registered,
+                Ok(Err(Lookup::NotOnWhatsApp(_))) => continue,
+                Ok(Err(Lookup::Failed(_))) | Err(_) => {}
+            }
         }
+        push(jid.to_string(), &mut out);
     }
     out
 }
@@ -320,12 +390,12 @@ pub(crate) fn go_time_string(now: chrono::DateTime<chrono::Utc>) -> String {
 pub async fn send_text(
     device: &DeviceInstance,
     mut req: MessageRequest,
-    account_validation: bool,
+    lookup: bool,
 ) -> ApiResult<SendResponse> {
     req.phone = jid::sanitize_phone(&req.phone);
     validate_message(&req)?;
     let client = must_login(device)?;
-    let recipient = resolve_recipient(&client, &req.phone, account_validation).await?;
+    let recipient = send_recipient(&client, &req.phone, lookup).await?;
 
     let mut ci = proto::ContextInfo::default();
     if req.is_forwarded {
@@ -337,14 +407,7 @@ pub async fn send_text(
         Some(duration) => duration as u32,
         None => default_expiration(device, &chat_keys(&req.phone, &recipient)).await,
     });
-    let mentions = resolve_mentions(
-        &client,
-        &req.message,
-        &req.mentions,
-        &recipient,
-        account_validation,
-    )
-    .await;
+    let mentions = resolve_mentions(&client, &req.message, &req.mentions, &recipient, lookup).await;
     if !mentions.is_empty() {
         ci.mentioned_jid = mentions;
     }

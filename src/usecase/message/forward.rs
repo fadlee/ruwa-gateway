@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{GenericResponse, require, target};
+use super::{GenericResponse, require};
 use crate::{
     device::DeviceInstance,
     error::{ApiError, ApiResult},
@@ -394,10 +394,11 @@ pub async fn forward(
     device: &DeviceInstance,
     message_id: &str,
     mut req: ForwardRequest,
-    account_validation: bool,
+    lookup: bool,
 ) -> ApiResult<GenericResponse> {
     use crate::usecase::send::{
-        chat_keys, default_expiration, deliver_media, validate_duration, validate_phone_number,
+        chat_keys, default_expiration, deliver_media, must_login, send_recipient,
+        validate_duration, validate_phone_number,
     };
 
     req.phone = jid::sanitize_phone(&req.phone);
@@ -414,7 +415,8 @@ pub async fn forward(
     if !is_forwardable(&message) {
         return Err(ApiError::validation(UNSUPPORTED_FORWARD));
     }
-    let (client, recipient) = target(device, &req.phone, account_validation).await?;
+    let client = must_login(device)?;
+    let recipient = send_recipient(&client, &req.phone, lookup).await?;
     let duration = match req.duration {
         Some(d) => Some(d),
         None => Some(default_expiration(device, &chat_keys(&req.phone, &recipient)).await as i64)

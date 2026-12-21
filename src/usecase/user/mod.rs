@@ -38,15 +38,11 @@ pub struct BlocklistItem {
     pub lid: String,
 }
 
-pub async fn block(
-    device: &DeviceInstance,
-    req: BlockRequest,
-    account_validation: bool,
-) -> ApiResult<Value> {
+pub async fn block(device: &DeviceInstance, req: BlockRequest) -> ApiResult<Value> {
     let phone = jid::sanitize_phone(&req.phone);
     required(&[("phone", &phone)])?;
     let client = must_login(device)?;
-    let target = resolve_recipient(&client, &phone, account_validation).await?;
+    let target = resolve_recipient(&client, &phone).await?;
     client
         .blocking()
         .block(&target)
@@ -56,15 +52,11 @@ pub async fn block(
     Ok(json!({ "jids": list }))
 }
 
-pub async fn unblock(
-    device: &DeviceInstance,
-    req: BlockRequest,
-    account_validation: bool,
-) -> ApiResult<Value> {
+pub async fn unblock(device: &DeviceInstance, req: BlockRequest) -> ApiResult<Value> {
     let phone = jid::sanitize_phone(&req.phone);
     required(&[("phone", &phone)])?;
     let client = must_login(device)?;
-    let target = resolve_recipient(&client, &phone, account_validation).await?;
+    let target = resolve_recipient(&client, &phone).await?;
     client
         .blocking()
         .unblock(&target)
@@ -203,15 +195,11 @@ fn info_device(j: &Jid) -> InfoDevice {
     }
 }
 
-pub async fn info(
-    device: &DeviceInstance,
-    phone: &str,
-    account_validation: bool,
-) -> ApiResult<InfoResponse> {
+pub async fn info(device: &DeviceInstance, phone: &str) -> ApiResult<InfoResponse> {
     let phone = jid::sanitize_phone(phone);
     required(&[("phone", &phone)])?;
     let client = must_login(device)?;
-    let recipient = resolve_recipient(&client, &phone, account_validation).await?;
+    let recipient = resolve_recipient(&client, &phone).await?;
 
     let was_lid = jid::parse_jid(&phone).is_ok_and(|j| j.is_lid());
     let mut response = InfoResponse {
@@ -329,12 +317,11 @@ pub struct SubscribeRequest {
 pub async fn subscribe_presence(
     device: &DeviceInstance,
     req: SubscribeRequest,
-    account_validation: bool,
 ) -> ApiResult<Value> {
     required(&[("phone", req.phone.trim())])?;
     let client = must_login(device)?;
     let phone = jid::sanitize_phone(req.phone.trim());
-    let target = resolve_recipient(&client, &phone, account_validation).await?;
+    let target = resolve_recipient(&client, &phone).await?;
     if target.server != Server::Pn {
         return Err(ApiError::invalid_jid(format!(
             "presence subscription requires a user phone number, got non-user JID {}",

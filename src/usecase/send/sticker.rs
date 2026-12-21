@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use super::{
     SendResponse, base_context, deliver_media,
-    media::{SendSettings, is_url, prologue, source, upload},
+    media::{SendSettings, is_http_url, is_url, prologue, source, upload},
     merge_reply, required, server_time, validate_duration, validate_phone_number,
 };
 use crate::{
@@ -61,7 +61,13 @@ pub async fn send_sticker(
             "your sticker is not allowed. please use jpg/jpeg/png/webp/gif",
         ));
     }
-    if has_url && !is_url(req.sticker_url.as_deref().unwrap_or_default()) {
+    let sticker_url = req.sticker_url.as_deref().unwrap_or_default();
+    let valid = if settings.strict_urls {
+        is_http_url(sticker_url)
+    } else {
+        is_url(sticker_url)
+    };
+    if has_url && !valid {
         return Err(ApiError::validation("StickerURL must be a valid URL"));
     }
     validate_duration(req.duration)?;

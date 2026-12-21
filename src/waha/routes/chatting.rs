@@ -35,7 +35,8 @@ use axum::extract::State;
 const DEFAULT_SESSION: &str = "default";
 /// WAHA sends without checking the number first.
 const SETTINGS: SendSettings = SendSettings {
-    account_validation: false,
+    lookup_recipient: false,
+    strict_urls: false,
 };
 
 pub fn routes() -> Router<Arc<Waha>> {
@@ -141,7 +142,7 @@ async fn text(waha: &Waha, req: TextRequest) -> WahaResult<Json<Value>> {
             mentions: mention_numbers(&req.mentions),
             ..Default::default()
         },
-        SETTINGS.account_validation,
+        SETTINGS.lookup_recipient,
     )
     .await?;
     Ok(sent(&session, &req.chat_id, &res.message_id))
@@ -353,9 +354,7 @@ pub(super) async fn deliver(
     label: &str,
 ) -> WahaResult<Json<Value>> {
     let client = gowa::must_login(&session.device)?;
-    let recipient =
-        gowa::resolve_recipient(&client, &ids::to_jid(chat_id), SETTINGS.account_validation)
-            .await?;
+    let recipient = gowa::resolve_recipient(&client, &ids::to_jid(chat_id)).await?;
     let id = gowa::deliver(&session.device, &client, &recipient, message, label).await?;
     Ok(sent(session, chat_id, &id))
 }
@@ -609,7 +608,7 @@ async fn send_seen(State(waha): St, Body(req): Body<SeenRequest>) -> WahaResult<
         // Chat storage keeps direct chats under the phone number; a `@lid`
         // chat id is looked up under its PN too.
         let mut keys = vec![chat.to_non_ad().to_string()];
-        if let Ok(pn) = gowa::resolve_recipient(&client, &chat_raw, false).await {
+        if let Ok(pn) = gowa::resolve_recipient(&client, &chat_raw).await {
             let pn = pn.to_non_ad().to_string();
             if !keys.contains(&pn) {
                 keys.push(pn);
@@ -895,7 +894,7 @@ async fn forward_message(
             phone: ids::to_jid(&req.chat_id),
             ..Default::default()
         },
-        SETTINGS.account_validation,
+        SETTINGS.lookup_recipient,
     )
     .await
     .map_err(|e| match e.status {
@@ -931,7 +930,6 @@ async fn star(State(waha): St, Body(req): Body<StarRequest>) -> WahaResult<Json<
             phone: ids::to_jid(&req.chat_id),
         },
         req.star.unwrap_or_default(),
-        SETTINGS.account_validation,
     )
     .await?;
     Ok(Json(json!({})))

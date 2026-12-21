@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use axum::{
     Extension, Router,
     body::Bytes,
-    extract::{Path, Query, State, rejection::PathRejection},
+    extract::{Path, Query, rejection::PathRejection},
     http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
     response::Response,
     routing::{get, post},
@@ -107,7 +107,6 @@ async fn messages(
 }
 
 async fn pin(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     path: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
@@ -115,12 +114,11 @@ async fn pin(
 ) -> ApiResult<Response> {
     let jid = chat_jid(path)?;
     let req = bind(&headers, &body)?;
-    let res = chat::pin(&device, &jid, req, state.settings.account_validation).await?;
+    let res = chat::pin(&device, &jid, req).await?;
     Ok(response::success(res.message.clone(), res))
 }
 
 async fn disappearing(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     path: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
@@ -128,12 +126,11 @@ async fn disappearing(
 ) -> ApiResult<Response> {
     let jid = chat_jid(path)?;
     let req = bind(&headers, &body)?;
-    let res = chat::set_disappearing(&device, &jid, req, state.settings.account_validation).await?;
+    let res = chat::set_disappearing(&device, &jid, req).await?;
     Ok(response::success(res.message.clone(), res))
 }
 
 async fn archive(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     path: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
@@ -141,12 +138,11 @@ async fn archive(
 ) -> ApiResult<Response> {
     let jid = chat_jid(path)?;
     let req = bind(&headers, &body)?;
-    let res = chat::archive(&device, &jid, req, state.settings.account_validation).await?;
+    let res = chat::archive(&device, &jid, req).await?;
     Ok(response::success(res.message.clone(), res))
 }
 
 async fn mark_read(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     path: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
@@ -154,12 +150,11 @@ async fn mark_read(
 ) -> ApiResult<Response> {
     let jid = chat_jid(path)?;
     let req = bind(&headers, &body)?;
-    let res = chat::mark_read(&device, &jid, req, state.settings.account_validation).await?;
+    let res = chat::mark_read(&device, &jid, req).await?;
     Ok(response::success(res.message.clone(), res))
 }
 
 async fn history(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     path: Result<Path<String>, PathRejection>,
     headers: HeaderMap,
@@ -172,7 +167,7 @@ async fn history(
     } else {
         bind(&headers, &body)?
     };
-    let res = chat::request_history(&device, &jid, req, state.settings.account_validation).await?;
+    let res = chat::request_history(&device, &jid, req).await?;
     Ok(response::success(
         "History sync requested successfully",
         res,

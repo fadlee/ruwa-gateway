@@ -59,10 +59,8 @@ pub fn router() -> Router<AppState> {
         .layer(DefaultBodyLimit::max(media::MAX_VIDEO_SIZE + 1_000_000))
 }
 
-fn settings(state: &AppState) -> SendSettings {
-    SendSettings {
-        account_validation: state.settings.account_validation,
-    }
+fn settings(_state: &AppState) -> SendSettings {
+    SendSettings::GOWA
 }
 
 fn ok(res: SendResponse) -> Response {
@@ -116,7 +114,7 @@ async fn send_message(
     body: Payload<MessageRequest>,
 ) -> ApiResult<Response> {
     let (mut req, opts) = (body.value, body.schedule);
-    let validation = state.settings.account_validation;
+    let validation = SendSettings::GOWA.lookup_recipient;
     if opts.is_scheduled() {
         req.phone = jid::sanitize_phone(&req.phone);
         let check = send::send_text(&device, req.clone(), validation);
@@ -334,19 +332,13 @@ async fn send_presence(
 
 /// Typing indicators are momentary, so they cannot be scheduled.
 async fn send_chat_presence(
-    State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
     body: Payload<ChatPresenceRequest>,
 ) -> ApiResult<Response> {
     if body.schedule.is_scheduled() {
         return Err(ApiError::validation("chat presence cannot be scheduled"));
     }
-    Ok(ok(send::send_chat_presence(
-        &device,
-        body.value,
-        settings(&state),
-    )
-    .await?))
+    Ok(ok(send::send_chat_presence(&device, body.value).await?))
 }
 
 async fn send_sticker(

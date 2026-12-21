@@ -147,7 +147,7 @@ async fn store_keys(session: &Session, chat_id: &str) -> WahaResult<Vec<String>>
     let jid = chat_jid(chat_id)?.to_non_ad().to_string();
     let mut keys = vec![jid];
     if let Some(client) = session.device.client()
-        && let Ok(pn) = resolve_recipient(&client, &ids::to_jid(chat_id), false).await
+        && let Ok(pn) = resolve_recipient(&client, &ids::to_jid(chat_id)).await
     {
         let pn = pn.to_non_ad().to_string();
         if !keys.contains(&pn) {
@@ -635,7 +635,6 @@ async fn delete_message(
         PhoneRequest {
             phone: ids::to_jid(&chat_id),
         },
-        false,
     )
     .await?;
     Ok(Json(sent_json(&session, &chat_id, &res.message_id)))
@@ -678,7 +677,6 @@ async fn edit_message(
             message: text,
             ..Default::default()
         },
-        false,
     )
     .await?;
     Ok(Json(sent_json(&session, &chat_id, &res.message_id)))
@@ -711,7 +709,6 @@ async fn pin(
             phone: ids::to_jid(&chat_id),
             duration: Some(duration as u32),
         },
-        false,
     )
     .await?;
     Ok((StatusCode::CREATED, Json(json!({"success": true}))))
@@ -729,7 +726,6 @@ async fn unpin(
         PhoneRequest {
             phone: ids::to_jid(&chat_id),
         },
-        false,
     )
     .await?;
     Ok((StatusCode::CREATED, Json(json!({"success": true}))))
@@ -746,7 +742,6 @@ async fn set_archived(
         &session.device,
         &ids::to_jid(chat_id),
         ArchiveRequest { archived },
-        false,
     )
     .await?;
     Ok((StatusCode::CREATED, Json(json!({"success": true}))))
@@ -777,7 +772,6 @@ async fn unread(
         &session.device,
         &ids::to_jid(&chat_id),
         MarkReadRequest { read: false },
-        false,
     )
     .await?;
     Ok((StatusCode::CREATED, Json(json!({"success": true}))))

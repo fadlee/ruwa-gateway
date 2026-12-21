@@ -6,7 +6,7 @@ use super::{GenericResponse, UpdateRequest, own_jid, ozzo, stored, target};
 use crate::{
     device::DeviceInstance,
     error::{ApiError, ApiResult},
-    usecase::send::{self, is_url, link_preview_message, server_time},
+    usecase::send::{self, is_http_url, link_preview_message, server_time},
     wa::{
         jid, message as msgx, proto,
         sdk::{protobuf::MessageField, send::EditOptions},
@@ -57,7 +57,6 @@ pub async fn update(
     device: &DeviceInstance,
     message_id: &str,
     mut req: UpdateRequest,
-    account_validation: bool,
 ) -> ApiResult<GenericResponse> {
     req.phone = jid::sanitize_phone(&req.phone);
     let mut errors: BTreeMap<&str, &str> = [
@@ -69,7 +68,7 @@ pub async fn update(
     .filter(|(_, v)| v.trim().is_empty())
     .map(|(k, _)| (k, "cannot be blank"))
     .collect();
-    if !req.link.is_empty() && !is_url(&req.link) {
+    if !req.link.is_empty() && !is_http_url(&req.link) {
         errors.insert("link", "must be a valid URL");
     }
     if !req.media_type.is_empty() && !matches!(req.media_type.as_str(), "image" | "document") {
@@ -82,7 +81,7 @@ pub async fn update(
         ));
     }
 
-    let (client, chat) = target(device, &req.phone, account_validation).await?;
+    let (client, chat) = target(device, &req.phone).await?;
     // A caption edit only applies to a message of that type; with no stored
     // copy the type cannot be checked, so storage is left alone.
     let mut uncached_caption_edit = false;

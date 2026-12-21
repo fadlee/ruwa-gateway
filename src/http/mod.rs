@@ -34,7 +34,6 @@ use crate::{config::Credential, device::DeviceManager};
 
 #[derive(Debug, Clone)]
 pub struct Settings {
-    pub account_validation: bool,
     pub os: String,
     pub base_path: String,
     pub cors_allowed_origins: Vec<String>,

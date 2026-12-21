@@ -137,17 +137,13 @@ pub async fn picture_url(client: &Client, target: &Jid) -> Option<String> {
 }
 
 /// `GET /user/avatar` (GOWA `Avatar`).
-pub async fn avatar(
-    device: &DeviceInstance,
-    query: AvatarQuery,
-    account_validation: bool,
-) -> ApiResult<Value> {
+pub async fn avatar(device: &DeviceInstance, query: AvatarQuery) -> ApiResult<Value> {
     let preview = parse_flag("is_preview", &query.is_preview)?;
     let community = parse_flag("is_community", &query.is_community)?;
     let phone = jid::sanitize_phone(&query.phone);
     required(&[("phone", &phone)])?;
     let client = must_login(device)?;
-    let target = resolve_recipient(&client, &phone, account_validation).await?;
+    let target = resolve_recipient(&client, &phone).await?;
     let kind = if preview {
         ProfilePictureType::Preview
     } else {

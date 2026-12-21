@@ -50,7 +50,7 @@ async fn run(
             send::send_text(
                 d,
                 payload::<MessageRequest>(&job)?,
-                settings.account_validation,
+                settings.lookup_recipient,
             )
             .await
         }
@@ -108,7 +108,7 @@ async fn run(
             // The source may have been deleted since: permanent, not transient.
             message::validate_scheduled_forward(d, &req).await?;
             let id = req.message_id.clone();
-            return message::forward(d, &id, req, settings.account_validation)
+            return message::forward(d, &id, req, settings.lookup_recipient)
                 .await
                 .map(|r| r.message_id);
         }

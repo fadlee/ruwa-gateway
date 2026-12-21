@@ -31,11 +31,10 @@ pub async fn download(
     message_id: &str,
     phone: &str,
     media_dir: &std::path::Path,
-    account_validation: bool,
 ) -> ApiResult<DownloadResponse> {
     let phone = jid::sanitize_phone(phone);
     require(&[("message_id", message_id), ("phone", &phone)])?;
-    let (client, chat) = target(device, &phone, account_validation).await?;
+    let (client, chat) = target(device, &phone).await?;
     let message = stored(device, &chat, message_id)
         .await
         .map_err(|e| ApiError::internal(format!("message not found: {}", e.message)))?

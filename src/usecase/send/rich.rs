@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use super::{
     SendResponse, base_context, deliver,
-    media::{SendSettings, is_url, prologue},
+    media::{SendSettings, is_http_url, prologue},
     required, server_time, validate_duration, validate_phone_number,
 };
 use crate::{
@@ -171,7 +171,7 @@ pub async fn send_link(
         ("link", &req.link),
         ("phone", &req.phone),
     ])?;
-    if !is_url(req.link.trim()) {
+    if !is_http_url(req.link.trim()) {
         return Err(ApiError::validation("link: must be a valid URL."));
     }
     validate_phone_number(&req.phone)?;

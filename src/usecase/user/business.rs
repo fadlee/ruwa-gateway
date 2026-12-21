@@ -76,15 +76,11 @@ pub struct BusinessProfileQuery {
 /// `GET /user/business-profile` (GOWA `BusinessProfile`). `profile_options`
 /// carries `description` and `website` (the SDK does not expose whatsmeow's
 /// commerce flags).
-pub async fn business_profile(
-    device: &DeviceInstance,
-    phone: &str,
-    account_validation: bool,
-) -> ApiResult<Value> {
+pub async fn business_profile(device: &DeviceInstance, phone: &str) -> ApiResult<Value> {
     let phone = jid::sanitize_phone(phone);
     required(&[("phone", &phone)])?;
     let client = must_login(device)?;
-    let target = resolve_recipient(&client, &phone, account_validation).await?;
+    let target = resolve_recipient(&client, &phone).await?;
     let profile = client
         .get_business_profile(&target)
         .await

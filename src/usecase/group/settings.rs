@@ -22,11 +22,10 @@ pub async fn set_photo(
     device: &DeviceInstance,
     group_id: &str,
     photo: Option<Upload>,
-    account_validation: bool,
 ) -> ApiResult<String> {
     group_required(group_id)?;
     let client = must_login(device)?;
-    let group = group_jid(&client, group_id, account_validation).await?;
+    let group = group_jid(&client, group_id).await?;
     let groups = client.groups();
     match photo {
         Some(upload) => {
@@ -45,11 +44,7 @@ pub async fn set_photo(
     }
 }
 
-pub async fn set_name(
-    device: &DeviceInstance,
-    req: NameRequest,
-    account_validation: bool,
-) -> ApiResult<()> {
+pub async fn set_name(device: &DeviceInstance, req: NameRequest) -> ApiResult<()> {
     let mut errors = BTreeMap::new();
     required(&mut errors, "group_id", &req.group_id);
     if blank(&req.name) {
@@ -59,7 +54,7 @@ pub async fn set_name(
     }
     ozzo(errors)?;
     let client = must_login(device)?;
-    let group = group_jid(&client, &req.group_id, account_validation).await?;
+    let group = group_jid(&client, &req.group_id).await?;
     let subject = GroupSubject::new(req.name).map_err(ApiError::internal)?;
     client
         .groups()
@@ -68,14 +63,10 @@ pub async fn set_name(
         .map_err(ApiError::internal)
 }
 
-pub async fn set_locked(
-    device: &DeviceInstance,
-    req: LockedRequest,
-    account_validation: bool,
-) -> ApiResult<()> {
+pub async fn set_locked(device: &DeviceInstance, req: LockedRequest) -> ApiResult<()> {
     group_required(&req.group_id)?;
     let client = must_login(device)?;
-    let group = group_jid(&client, &req.group_id, account_validation).await?;
+    let group = group_jid(&client, &req.group_id).await?;
     client
         .groups()
         .set_locked(group, req.locked)
@@ -83,14 +74,10 @@ pub async fn set_locked(
         .map_err(ApiError::internal)
 }
 
-pub async fn set_announce(
-    device: &DeviceInstance,
-    req: AnnounceRequest,
-    account_validation: bool,
-) -> ApiResult<()> {
+pub async fn set_announce(device: &DeviceInstance, req: AnnounceRequest) -> ApiResult<()> {
     group_required(&req.group_id)?;
     let client = must_login(device)?;
-    let group = group_jid(&client, &req.group_id, account_validation).await?;
+    let group = group_jid(&client, &req.group_id).await?;
     client
         .groups()
         .set_announce(group, req.announce)
@@ -99,14 +86,10 @@ pub async fn set_announce(
 }
 
 /// An empty topic removes the description.
-pub async fn set_topic(
-    device: &DeviceInstance,
-    req: TopicRequest,
-    account_validation: bool,
-) -> ApiResult<()> {
+pub async fn set_topic(device: &DeviceInstance, req: TopicRequest) -> ApiResult<()> {
     group_required(&req.group_id)?;
     let client = must_login(device)?;
-    let group = group_jid(&client, &req.group_id, account_validation).await?;
+    let group = group_jid(&client, &req.group_id).await?;
     let description = if req.topic.is_empty() {
         None
     } else {

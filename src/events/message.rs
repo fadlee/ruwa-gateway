@@ -268,12 +268,12 @@ async fn media_fields<R: Resolver>(
     }
 }
 
-/// Phone number from the first `TEL` line of a vCard (GOWA `ExtractPhoneFromVCard`).
 /// `status@broadcast` (any device suffix), as GOWA `shouldIgnoreImageDownload`.
-fn is_status(chat: &Jid) -> bool {
+pub(crate) fn is_status(chat: &Jid) -> bool {
     chat.to_non_ad().to_string() == "status@broadcast"
 }
 
+/// Phone number from the first `TEL` line of a vCard (GOWA `ExtractPhoneFromVCard`).
 fn vcard_phone(vcard: &str) -> Option<String> {
     vcard
         .lines()

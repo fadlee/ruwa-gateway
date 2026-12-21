@@ -87,7 +87,6 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         insecure_skip_verify: cfg.webhook_insecure_skip_verify,
         merge_global: cfg.webhook_device_merge_global,
         max_attempts: cfg.webhook_max_attempts,
-        retry_delay: cfg.webhook_retry_delay,
         timeout: cfg.webhook_timeout,
         headers: crate::webhook::parse_header_pairs(&cfg.webhook_headers),
     })?;
@@ -146,9 +145,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         scheduler.clone(),
         DeviceBackend {
             devices: devices.clone(),
-            settings: SendSettings {
-                account_validation: cfg.account_validation,
-            },
+            settings: SendSettings::GOWA,
         },
     ))
     .start();
@@ -162,7 +159,6 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         credentials: Arc::new(credentials),
         devices,
         settings: Arc::new(Settings {
-            account_validation: cfg.account_validation,
             os: cfg.os.clone(),
             base_path: cfg.normalized_base_path(),
             cors_allowed_origins: cfg.cors_allowed_origins.clone(),

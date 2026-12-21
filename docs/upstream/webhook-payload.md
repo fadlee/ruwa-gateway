@@ -253,7 +253,7 @@ Fields commonly found inside the `payload` object:
 | `from_name` | string   | Legacy message-event push name of the sender. It remains available for compatibility and is not replaced by `sender_display_name`. |
 | `timestamp` | string   | RFC3339 formatted timestamp (e.g., `2023-10-15T10:30:00Z`)                    |
 | `is_from_me` | boolean | Whether the message was sent by the current user                              |
-| `is_business` | boolean | `true` when an incoming message carries the sender's verified-name certificate. Omitted otherwise. A missing field does not establish whether the sender is a business. `GET /user/info` can provide additional upstream account metadata, but does not guarantee a definitive business classification. |
+| `is_business` | boolean | `true` when an incoming message carries the sender's verified-name certificate. Omitted otherwise. A missing field does not establish whether the sender is a business. The v10.5.0 device status field `results.is_business` describes your paired account separately. `GET /user/info` can provide additional upstream account metadata, but does not guarantee a definitive business classification. |
 | `verified_name` | string | Business name from the upstream verified-name certificate. Present only with `is_business` and when the name is non-empty. |
 | `verified_level` | string | Raw verification level reported with the certificate, as sent by WhatsApp. GOWA does not interpret this value or guarantee that it identifies an official badge. Present only with `is_business` and when WhatsApp sends it. |
 
@@ -284,6 +284,59 @@ enabled, or it will answer its own messages.
 With outgoing webhooks enabled, the sender reserves one of 64 slots before sending to WhatsApp.
 If all slots are busy, new sends wait for a slot or their request deadline. Delivery runs in
 the background after WhatsApp acknowledges the send. Incoming events use a separate pool.
+GOWA checks the sending slot's webhook configuration before sending and again before
+webhook delivery. If the configuration changed or cannot be verified, GOWA skips
+that callback and logs a warning. This keeps earlier messages from reaching a
+replacement destination. The WhatsApp send result remains unchanged.
+
+### Raw Message
+
+Set `WHATSAPP_WEBHOOK_INCLUDE_RAW=true` (`--webhook-include-raw=true`) to add whatsmeow's original message to
+`message`, `message.reaction`, `message.revoked` and `message.edited` events, including API sends when
+`WHATSAPP_WEBHOOK_INCLUDE_OUTGOING` is on. Use it to read fields GOWA does not extract yet. The default is `false`,
+which leaves payloads unchanged.
+
+`payload.raw.info` is whatsmeow's `types.MessageInfo` with its Go field names (`Chat`, `Sender`, `IsFromMe`, `ID`,
+`PushName`, `Timestamp`, ...). `payload.raw.message` is the `waE2E.Message` as protojson with lowerCamelCase names,
+without its device-sent, ephemeral and view-once wrappers, for received and API-sent messages alike. Bytes fields are base64. Both follow whatsmeow
+and WhatsApp, so their fields can change with a GOWA update.
+
+This setting applies to all devices. Every global or per-device webhook that receives a matching event also receives
+`raw`. Existing routing rules and event filters still apply.
+
+Enable this option only if you trust all receiving webhooks. Raw messages can include media keys, direct paths and
+URLs that let recipients download and decrypt media. They can also include `messageContextInfo.messageSecret`,
+which WhatsApp uses to decrypt poll votes and encrypted edits. GOWA omits group sender-key distributions.
+Base64 thumbnails and other raw fields increase payload size.
+
+```json
+{
+  "event": "message",
+  "device_id": "my-device",
+  "payload": {
+    "id": "3EB0C127D7BACC83D6A1",
+    "body": "Hi, I saw your ad",
+    "raw": {
+      "info": {
+        "Chat": "628123456789@s.whatsapp.net",
+        "Sender": "628123456789@s.whatsapp.net",
+        "IsFromMe": false,
+        "ID": "3EB0C127D7BACC83D6A1",
+        "PushName": "John Doe",
+        "Timestamp": "2026-12-18T09:00:00Z"
+      },
+      "message": {
+        "extendedTextMessage": {
+          "text": "Hi, I saw your ad",
+          "contextInfo": {"conversionSource": "FB_Ads"}
+        }
+      }
+    }
+  }
+}
+```
+
+The `info` object above is shortened; it carries every `MessageInfo` field.
 
 ### Text Message
 
@@ -386,13 +439,14 @@ the background after WhatsApp acknowledges the send. Incoming events use a separ
 ```
 
 For a removal, `reaction` is an empty string. The optional `removed_reaction`
-contains the removed emoji when it was available in local chat storage. It is
+contains the removed emoji when it was available in GOWA's chat storage. It is
 omitted when the original reaction is unknown.
 
 ### Poll Messages
 
 Poll creations, votes, edits, and added options keep the normal `message` event name. The structured `poll` object lets
 existing `WHATSAPP_WEBHOOK_EVENTS=message` subscriptions receive poll interactions without another event allow-list.
+In GOWA v10.5.0, use `payload.poll.poll_id` in `POST /message/{message_id}/poll-vote`, `payload.chat_id` as `phone`, and the event's `device_id` to select the same slot. A vote event's `payload.id` identifies the vote itself. Send the original option names in `options`, or an empty array to withdraw.
 Option hashes are lowercase hexadecimal SHA-256 hashes of the exact option names.
 
 Poll creation:
@@ -1152,6 +1206,7 @@ When `WHATSAPP_AUTO_REJECT_CALL=true`, calls are automatically rejected and the 
 | `payload.from`            | string   | JID of the caller                                          |
 | `payload.sender_display_name` | string | Dynamic sender label when `payload.from` is non-empty      |
 | `payload.auto_rejected`   | boolean  | Whether the call was auto-rejected                         |
+| `payload.video`           | boolean  | Present and true for video offers, including unsupported offers. Check `/call/status` before answering. |
 | `payload.remote_platform` | string   | Platform of the caller (e.g., `"android"`, `"ios"`)        |
 | `payload.remote_version`  | string   | WhatsApp version of the caller                             |
 | `payload.group_jid`       | string   | Group JID if this is a group call (optional)               |
@@ -1445,9 +1500,10 @@ A logout or temporary ban is sent as `device.logged_out` or `device.temporary_ba
 
 ## Media Messages
 
-Media paths stay the same when `APP_STATICS_REQUIRE_AUTH=true`. Use the API's
-Basic Auth credentials when fetching a file from GOWA over HTTPS. By default,
-anyone with the file URL can download it.
+Resolve `statics/media/…` paths against your GOWA base URL. The payload is
+the same for [local and S3 storage](media-storage.md). With
+`APP_STATICS_REQUIRE_AUTH=true`, use the API's Basic Auth credentials when
+fetching a file over HTTPS. By default, anyone with the file URL can download it.
 
 ### Image Message
 
@@ -2423,17 +2479,19 @@ app.listen(3001, () => {
 
 ### Error Handling
 
-A delivery that fails (network error or a non-2xx status) is retried with exponential backoff:
+GOWA sends the first request immediately. Starting in v10.4.0, retries after network
+errors or non-2xx responses use exponential backoff with equal jitter. Each URL independently picks a random
+wait between half the current limit and the full limit. The limit starts at 1 second
+and doubles after each failure up to 60 seconds. Set the attempt count to 1 to disable retries.
 
 | Setting | Default | Environment / flag |
 |---------|---------|--------------------|
 | Attempts per URL, the first included (1-20) | `5` | `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` / `--webhook-max-attempts` |
-| Wait before the first retry (0 to 1 minute); doubles after each failure, capped at 1 minute | `1s` | `WHATSAPP_WEBHOOK_RETRY_DELAY` / `--webhook-retry-delay` |
 | HTTP timeout of one attempt (at most 2 minutes) | `10s` | `WHATSAPP_WEBHOOK_TIMEOUT` / `--webhook-timeout` |
 
-If each attempt fails immediately, the default attempts start at 0, 1, 3, 7 and 15 seconds.
+The four default retry waits are 0.5–1, 1–2, 2–4 and 4–8 seconds after each failure.
 If every attempt times out, delivery can take up to **65 seconds per URL** (five 10-second attempts
-plus waits of 1, 2, 4 and 8 seconds). Payload preparation has a separate deadline. GOWA delivers to
+plus up to 15 seconds of waiting). Payload preparation has a separate deadline. GOWA delivers to
 all URLs in parallel and keeps retries in memory. Pending retries are lost when the process exits.
 
 Ensure your webhook endpoint:
@@ -2460,7 +2518,6 @@ WHATSAPP_WEBHOOK_SECRET=your-super-secret-key
 # Extra headers for the global URLs, and retry settings
 WHATSAPP_WEBHOOK_HEADERS="Authorization: Bearer abc"
 WHATSAPP_WEBHOOK_MAX_ATTEMPTS=8
-WHATSAPP_WEBHOOK_RETRY_DELAY=5s
 WHATSAPP_WEBHOOK_TIMEOUT=15s
 ```
 
@@ -2507,9 +2564,8 @@ WHATSAPP_WEBHOOK_TIMEOUT=15s
     - Return response quickly, process in background
 
 4. **Missing media files**:
-    - Check media storage path configuration
-    - Ensure sufficient disk space
-    - Verify file permissions
+    - Check `MEDIA_STORAGE`, temporary disk space and local file permissions.
+    - For S3, check the bucket, prefix, endpoint, region and read/write permissions.
 
 ### Debug Logging
 

@@ -99,6 +99,33 @@ pesan masuk memicu webhook dengan payload identik contoh GOWA.
 - [x] Endpoint baru: `POST /chat/{jid}/read`, `POST /message/{id}/pin|unpin`, `POST /user/block|unblock`, `GET /user/my/blocklist`, `GET /call/logs`, `GET /metrics` (Prometheus), `Idempotency-Key`
 - [x] Native VoIP (`v10.2.0`, `whatsapp-rust` `voip-mlow` + `voip-relay-native`): `WHATSAPP_VOIP_ENABLED`, `/call/start|answer|hangup|status|media|recording`, WebSocket `/call/audio`
 
+## GOWA v10.8.0
+
+Acuan: release notes `v10.3.0`–`v10.8.0` + diff `docs/upstream/` `v10.2.0` → `v10.8.0`.
+
+- Langkah 1 — snapshot + perubahan perilaku tanpa endpoint/tabel baru:
+  - [x] Snapshot `docs/upstream/` ke `v10.8.0` (`d65f2149`)
+  - [x] `WHATSAPP_ACCOUNT_VALIDATION` dihapus (`v10.6.0`): env diabaikan, flag `--account-validation` ditolak saat start; jalur kirim selalu lookup nomor kecuali LID sudah diketahui (`registeredRecipient`, tak terdaftar → `400 INVALID_JID` `recipient is not on WhatsApp: <nomor>`); jalur lain (user, grup, chat) tanpa lookup; mention yang gagal lookup (bukan "tak terdaftar") tetap dipakai
+  - [x] `WHATSAPP_WEBHOOK_RETRY_DELAY` dihapus (`v10.4.0`): env diabaikan, flag `--webhook-retry-delay` ditolak; retry pakai equal jitter (0,5–1 s, berlipat dua, maks 30–60 s) per URL
+  - [x] `GET /app/info`: 12 flag fitur baru (`false` sampai fiturnya ada) + `webhook_headers: true`
+  - [x] `POST /send/chat-presence` memakai LID kontak bila diketahui (`v10.7.0`)
+  - [x] `WHATSAPP_AUTO_MARK_READ` melewati `status@broadcast` (`v10.8.0`)
+  - [x] `POST /message/{id}/pin`: `duration` tanpa default (hanya anotasi OpenAPI; server tetap 7 hari, tak ada perubahan)
+  - [x] Nama dokumen dari URL di-percent-decode (`v10.6.0`, sudah sejak awal); URL link/media/sticker ber-userinfo harus HTTPS (`v10.5.0`, GOWA `httpURL`; mode WAHA tetap longgar); header `X-Device-Id` = `QueryUnescape` (`+` → spasi)
+- Langkah 2 — endpoint yang bisa memakai ulang kode WAHA:
+  - [ ] Labels: `GET|POST /labels`, `PATCH|DELETE /labels/{label_id}`, `POST /chat/{chat_jid}/label`, `GET /chats?label_id|include_labels`, `include_labels` di `/chat/{jid}/messages`
+  - [ ] `POST /chat/{chat_jid}/mute`, `POST /chat/{chat_jid}/delete`
+  - [ ] `POST /message/{message_id}/poll-vote`
+  - [ ] `POST /group/member-add-mode`, `POST /group/join-approval`, `GET /user/my/groups?participants=true`
+  - [ ] `POST /user/about`, `DELETE /user/avatar`, `is_business` di `/devices/{id}/status`
+  - [ ] `POST /newsletter/create|mute|unmute`
+  - [ ] `/send/link` preview kustom (`preview_title|description|thumbnail_url`), styling status teks (`background_color|text_color|font`)
+  - [ ] `WHATSAPP_WEBHOOK_INCLUDE_RAW` (`payload.raw.info|message`)
+- [ ] Langkah 3 — `POST /send/interactive` (`SendOptions::extra_stanza_nodes`, node `<biz>`)
+- [ ] Langkah 4 — send pacing: `WHATSAPP_SEND_PACING_*`, `429 SEND_PACING_LIMITED` + `Retry-After`, cooldown 15 menit setelah 5 penolakan
+- [ ] Langkah 5 — Blast (`/send/blasts*`, 7 path) + `sender_ref` di `/devices`
+- Di luar scope: `/call/video` (butuh worker bertanda tangan GOWA), Postgres (`DB_URI`, `CHAT_STORAGE_URI`), media S3 (`MEDIA_STORAGE`, `S3_*`), Chatwoot
+
 ## Mode WAHA (`ruwa waha`)
 
 Kontrak: `docs/upstream/waha/` (WAHA `2026.11.1`). Satu mode per proses; storage sama dengan `rest`.
@@ -113,7 +140,7 @@ Kontrak: `docs/upstream/waha/` (WAHA `2026.11.1`). Satu mode per proses; storage
 
 ## Fase 5 — Opsional
 
-- [ ] Passkey login, `/send/interactive`
+- [ ] Passkey login (`/send/interactive` pindah ke bagian GOWA v10.8.0)
 - [ ] Spike migrasi sesi whatsmeow (fitur `legacy-session-interop`)
 - [ ] Backend Postgres
 - [ ] MCP server

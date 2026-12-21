@@ -9,9 +9,15 @@ use crate::{
     wa::{Server, sdk::prelude::Client},
 };
 
-/// `WHATSAPP_AUTO_MARK_READ` (GOWA `handleAutoMarkRead`): incoming only.
+/// GOWA `shouldAutoMarkRead`: incoming only, and never a contact's status
+/// update (v10.8.0), so receiving one does not tell them it was viewed.
+fn should_auto_mark_read(enabled: bool, m: &IncomingMessage) -> bool {
+    enabled && !m.is_from_me && !crate::events::is_status(&m.chat)
+}
+
+/// `WHATSAPP_AUTO_MARK_READ` (GOWA `handleAutoMarkRead`).
 pub(super) async fn auto_mark_read(client: &Client, media: &MediaSettings, m: &IncomingMessage) {
-    if !media.auto_mark_read || m.is_from_me {
+    if !should_auto_mark_read(media.auto_mark_read, m) {
         return;
     }
     let sender = (m.chat.server == Server::Group).then_some(&m.sender);
@@ -113,5 +119,41 @@ mod auto_reply_tests {
         let mut edit = proto::Message::default();
         edit.protocol_message = MessageField::some(protocol);
         assert!(has_typed_text(&edit));
+    }
+
+    #[test]
+    fn auto_mark_read_skips_own_messages_and_status() {
+        let msg = |chat: &str, is_from_me| IncomingMessage {
+            id: "ID".into(),
+            chat: chat.parse().unwrap(),
+            sender: "628123@s.whatsapp.net".parse().unwrap(),
+            is_from_me,
+            push_name: String::new(),
+            timestamp: 0,
+            verified_name: None,
+            verified_level: None,
+            is_business: false,
+            sender_alt: None,
+            admin_revoke: false,
+            message: std::sync::Arc::new(msgx::conversation("hi")),
+        };
+        assert!(should_auto_mark_read(
+            true,
+            &msg("628123@s.whatsapp.net", false)
+        ));
+        assert!(should_auto_mark_read(true, &msg("1203@g.us", false)));
+        assert!(!should_auto_mark_read(
+            false,
+            &msg("628123@s.whatsapp.net", false)
+        ));
+        assert!(!should_auto_mark_read(
+            true,
+            &msg("628123@s.whatsapp.net", true)
+        ));
+        // GOWA v10.8.0: receiving a status no longer marks it viewed.
+        assert!(!should_auto_mark_read(
+            true,
+            &msg("status@broadcast", false)
+        ));
     }
 }

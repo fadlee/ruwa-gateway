@@ -138,7 +138,7 @@ async fn find(session: &Session, contact_id: &str) -> WahaResult<Value> {
     let mut keys = vec![jid.clone()];
     if let Some(client) = session.device.client()
         && let Ok(pn) =
-            crate::usecase::send::resolve_recipient(&client, &ids::to_jid(contact_id), false).await
+            crate::usecase::send::resolve_recipient(&client, &ids::to_jid(contact_id)).await
     {
         let pn = pn.to_non_ad().to_string();
         if !keys.contains(&pn) {
@@ -228,9 +228,9 @@ async fn set_blocked(
         phone: ids::to_jid(&req.contact_id),
     };
     if blocked {
-        block(&session.device, req, false).await?;
+        block(&session.device, req).await?;
     } else {
-        unblock(&session.device, req, false).await?;
+        unblock(&session.device, req).await?;
     }
     Ok((StatusCode::CREATED, Json(json!({}))))
 }
@@ -277,7 +277,7 @@ async fn upsert(
         .copied()
         .collect::<Vec<_>>()
         .join(" ");
-    let jid = crate::usecase::send::resolve_recipient(&client, &ids::to_jid(&chat_id), false)
+    let jid = crate::usecase::send::resolve_recipient(&client, &ids::to_jid(&chat_id))
         .await?
         .to_non_ad();
     client

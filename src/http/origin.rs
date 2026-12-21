@@ -314,7 +314,6 @@ mod tests {
 
     fn settings(trusted: &[&str], cors: &[&str]) -> Settings {
         Settings {
-            account_validation: true,
             os: String::new(),
             base_path: String::new(),
             cors_allowed_origins: cors.iter().map(|s| s.to_string()).collect(),

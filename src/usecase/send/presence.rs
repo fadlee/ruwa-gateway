@@ -2,16 +2,15 @@
 
 use serde::Deserialize;
 
-use super::{
-    SendResponse,
-    media::{SendSettings, prologue},
-    must_login, required, validate_phone_number,
-};
+use super::{SendResponse, must_login, required, validate_phone_number};
 use crate::{
     device::DeviceInstance,
     error::{ApiError, ApiResult},
     usecase::chat,
-    wa::jid,
+    wa::{
+        jid,
+        sdk::{Jid, prelude::Client},
+    },
 };
 
 #[derive(Debug, Default, Deserialize)]
@@ -50,11 +49,38 @@ pub struct ChatPresenceRequest {
     pub action: String,
 }
 
+/// GOWA `chatPresenceRecipient` (v10.7.0): unlike a message, a typing
+/// indicator goes to the JID as given, so a phone number known to have a LID
+/// gets the LID. Explicit LIDs and group JIDs stay unchanged; no lookup.
+async fn chat_presence_recipient(client: &Client, phone: &str) -> ApiResult<Jid> {
+    let parsed = jid::parse_jid(phone).map_err(ApiError::internal)?;
+    Ok(presence_target(parsed, |pn| async move {
+        client
+            .get_lid_pn_entry(&pn)
+            .await
+            .ok()
+            .flatten()
+            .map(|entry| Jid::lid(&*entry.lid))
+    })
+    .await)
+}
+
+/// The known LID of a phone JID, else the JID itself.
+async fn presence_target<F, Fut>(parsed: Jid, lid_for: F) -> Jid
+where
+    F: FnOnce(Jid) -> Fut,
+    Fut: std::future::Future<Output = Option<Jid>>,
+{
+    if !jid::is_pn_user(&parsed) {
+        return parsed;
+    }
+    lid_for(parsed.to_non_ad()).await.unwrap_or(parsed)
+}
+
 /// `POST /send/chat-presence` (GOWA `SendChatPresence`): typing indicator.
 pub async fn send_chat_presence(
     device: &DeviceInstance,
     mut req: ChatPresenceRequest,
-    settings: SendSettings,
 ) -> ApiResult<SendResponse> {
     req.phone = jid::sanitize_phone(&req.phone);
     required(&[("phone", &req.phone), ("action", &req.action)])?;
@@ -62,7 +88,8 @@ pub async fn send_chat_presence(
         chat::ozzo([("action", "must be a valid value".to_owned())].into())?;
     }
     validate_phone_number(&req.phone)?;
-    let (client, recipient) = prologue(device, &req.phone, settings).await?;
+    let client = must_login(device)?;
+    let recipient = chat_presence_recipient(&client, &req.phone).await?;
     let (message_id, verb) = if req.action == "start" {
         client
             .chatstate()
@@ -83,4 +110,29 @@ pub async fn send_chat_presence(
         status: format!("Send chat presence {verb} typing success {}", req.phone),
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn target(raw: &str) -> String {
+        let known =
+            |pn: Jid| async move { (pn.user.as_str() == "628123").then(|| Jid::lid("100200300")) };
+        presence_target(raw.parse().unwrap(), known)
+            .await
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn chat_presence_prefers_known_lid() {
+        // GOWA v10.7.0 `chatPresenceRecipient`.
+        assert_eq!(target("628123@s.whatsapp.net").await, "100200300@lid");
+        assert_eq!(
+            target("628999@s.whatsapp.net").await,
+            "628999@s.whatsapp.net"
+        );
+        assert_eq!(target("555@lid").await, "555@lid");
+        assert_eq!(target("1203@g.us").await, "1203@g.us");
+    }
 }

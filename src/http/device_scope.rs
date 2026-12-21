@@ -23,13 +23,7 @@ pub async fn resolve(State(state): State<AppState>, mut req: Request, next: Next
         .headers()
         .get(DEVICE_ID_HEADER)
         .and_then(|v| v.to_str().ok())
-        .map(|v| {
-            let v = v.trim();
-            percent_encoding::percent_decode_str(v)
-                .decode_utf8()
-                .map(|d| d.into_owned())
-                .unwrap_or_else(|_| v.to_owned())
-        })
+        .map(|v| decode_device_header(v.trim()))
         .unwrap_or_default();
     if requested.is_empty() {
         requested = query_param(req.uri().query(), "device_id").unwrap_or_default();
@@ -42,6 +36,16 @@ pub async fn resolve(State(state): State<AppState>, mut req: Request, next: Next
         }
         Err(error) => error.into_response(),
     }
+}
+
+/// GOWA `url.QueryUnescape` of `X-Device-Id`: clients form-encode spaces as
+/// `+`, so a literal plus must be sent as `%2B` (v10.3.0). An undecodable
+/// value is used as sent.
+fn decode_device_header(v: &str) -> String {
+    percent_encoding::percent_decode_str(&v.replace('+', " "))
+        .decode_utf8()
+        .map(|d| d.into_owned())
+        .unwrap_or_else(|_| v.to_owned())
 }
 
 pub fn query_param(query: Option<&str>, name: &str) -> Option<String> {

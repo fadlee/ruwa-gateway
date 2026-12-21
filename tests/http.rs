@@ -90,7 +90,6 @@ async fn harness_with(creds: Vec<Credential>, base: &str, slots: &[&str]) -> Har
         credentials: Arc::new(creds),
         devices,
         settings: Arc::new(Settings {
-            account_validation: true,
             os: "Chrome".into(),
             base_path: base.into(),
             cors_allowed_origins: vec![],
@@ -275,6 +274,25 @@ async fn unknown_device_is_404_with_id() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["code"], "DEVICE_NOT_FOUND");
     assert_eq!(body["results"]["device_id"], "nope");
+}
+
+#[tokio::test]
+async fn device_header_is_query_unescaped() {
+    // GOWA `url.QueryUnescape`: `+` and `%20` are spaces, `%2B` is a plus.
+    let h = harness().await;
+    for (header, id) in [
+        ("my+slot", "my slot"),
+        ("my%20slot", "my slot"),
+        ("a%2Bb", "a+b"),
+    ] {
+        let req = Request::get("/chats")
+            .header("X-Device-Id", header)
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = call(&h.app, req).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{header}");
+        assert_eq!(body["results"]["device_id"], id, "{header}");
+    }
 }
 
 #[tokio::test]
@@ -2075,6 +2093,45 @@ async fn v10_app_info_and_prometheus_metrics() {
     assert_eq!(body["results"]["statics_require_auth"], false);
     assert_eq!(body["results"]["voip"]["enabled"], false);
     assert_eq!(body["results"]["voice_calls"], false);
+    // Every `results` property of the OpenAPI 10.8.0 schema is present: GOWA
+    // clients treat a missing flag as unavailable.
+    for key in [
+        "version",
+        "os",
+        "base_path",
+        "statics_require_auth",
+        "max_file_size",
+        "max_video_size",
+        "max_image_size",
+        "chatwoot_enabled",
+        "remove_avatar",
+        "newsletter_management",
+        "profile_about",
+        "group_membership_settings",
+        "poll_vote",
+        "chat_mute",
+        "delete_chat",
+        "status_styling",
+        "custom_link_preview",
+        "blast_sends",
+        "scheduled_sends",
+        "device_proxy",
+        "login_code_body",
+        "chatwoot_device_auto_create",
+        "labels",
+        "voip",
+        "voice_calls",
+        "video_calls",
+        "call_media",
+        "webhook_headers",
+    ] {
+        assert!(body["results"].get(key).is_some(), "missing {key}");
+    }
+    assert_eq!(body["results"]["webhook_headers"], true);
+    // Features ruwa does not have yet stay off.
+    for key in ["blast_sends", "labels", "poll_vote", "video_calls"] {
+        assert_eq!(body["results"][key], false, "{key}");
+    }
 
     let (status, text) = raw(&h.app, get("/metrics")).await;
     assert_eq!(status, StatusCode::OK);
@@ -2237,7 +2294,6 @@ async fn v10_voip_routes_gated_by_config_and_status() {
         credentials: Arc::new(cred()),
         devices,
         settings: Arc::new(Settings {
-            account_validation: true,
             os: "Chrome".into(),
             base_path: String::new(),
             cors_allowed_origins: vec![],

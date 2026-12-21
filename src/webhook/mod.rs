@@ -23,7 +23,6 @@ pub const WEBHOOK_ATTEMPT_HEADER: &str = "X-Webhook-Attempt";
 pub const WEBHOOK_TIMESTAMP_HEADER: &str = "X-Webhook-Timestamp";
 pub const WEBHOOK_SIGNATURE_HEADER: &str = "X-Webhook-Signature-256";
 const DEFAULT_MAX_ATTEMPTS: u32 = 5;
-const DEFAULT_RETRY_DELAY: Duration = Duration::from_secs(1);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -48,8 +47,6 @@ pub struct WebhookConfig {
     pub merge_global: bool,
     /// `WHATSAPP_WEBHOOK_MAX_ATTEMPTS` (1–20, default 5).
     pub max_attempts: u32,
-    /// `WHATSAPP_WEBHOOK_RETRY_DELAY` (default 1s, doubles capped at 1m).
-    pub retry_delay: Duration,
     /// `WHATSAPP_WEBHOOK_TIMEOUT` (default 10s).
     pub timeout: Duration,
     /// `WHATSAPP_WEBHOOK_HEADERS` (sent to global URLs only).
@@ -66,7 +63,6 @@ impl Default for WebhookConfig {
             insecure_skip_verify: false,
             merge_global: false,
             max_attempts: DEFAULT_MAX_ATTEMPTS,
-            retry_delay: DEFAULT_RETRY_DELAY,
             timeout: DEFAULT_REQUEST_TIMEOUT,
             headers: BTreeMap::new(),
         }
@@ -110,9 +106,6 @@ pub struct Dispatcher {
 impl Dispatcher {
     pub fn new(mut config: WebhookConfig) -> anyhow::Result<Self> {
         config.max_attempts = config.max_attempts.clamp(1, 20);
-        if config.retry_delay.is_zero() {
-            config.retry_delay = DEFAULT_RETRY_DELAY;
-        }
         if config.timeout.is_zero() {
             config.timeout = DEFAULT_REQUEST_TIMEOUT;
         }
@@ -255,7 +248,7 @@ impl Dispatcher {
             }
         };
         let max_attempts = self.config.max_attempts;
-        let retry_delay = self.config.retry_delay;
+        let timeout = self.config.timeout;
         for target in legs {
             let signature = sign(&body, &target.secret);
             let http = if target.insecure_skip_verify {
@@ -271,7 +264,7 @@ impl Dispatcher {
                 let headers = target.headers.clone();
                 let event = event.to_owned();
                 tokio::spawn(async move {
-                    if let Err(error) = deliver(
+                    let delivery = deliver(
                         &http,
                         &url,
                         body,
@@ -279,10 +272,18 @@ impl Dispatcher {
                         &secret,
                         &headers,
                         max_attempts,
-                        retry_delay,
-                    )
-                    .await
-                    {
+                    );
+                    let budget = delivery_budget(max_attempts, timeout);
+                    let result = match tokio::time::timeout(budget, delivery).await {
+                        Ok(result) => result,
+                        Err(_) => {
+                            crate::sysmetrics::inc_webhook_delivery(false);
+                            Err(anyhow::anyhow!(
+                                "webhook delivery budget of {budget:?} exceeded"
+                            ))
+                        }
+                    };
+                    if let Err(error) = result {
                         tracing::warn!(%url, event, %error, "webhook delivery failed");
                     }
                 });
@@ -300,10 +301,8 @@ async fn deliver(
     secret: &str,
     headers: &BTreeMap<String, String>,
     max_attempts: u32,
-    initial_delay: Duration,
 ) -> anyhow::Result<()> {
     let request_id = uuid::Uuid::new_v4().to_string();
-    let mut sleep = initial_delay;
     let mut last_error = None;
     for attempt in 1..=max_attempts {
         let ts = chrono::Utc::now().timestamp();
@@ -336,12 +335,37 @@ async fn deliver(
             Err(error) => last_error = Some(error.into()),
         }
         if attempt < max_attempts {
-            tokio::time::sleep(sleep).await;
-            sleep = (sleep * 2).min(MAX_RETRY_DELAY);
+            tokio::time::sleep(retry_wait(attempt - 1, random_unit())).await;
         }
     }
     crate::sysmetrics::inc_webhook_delivery(false);
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("webhook failed")))
+}
+
+/// GOWA `webhookRetryLimit`: the upper bound of retry `retry` (0-based),
+/// 1 s doubling to at most 1 min.
+fn retry_limit(retry: u32) -> Duration {
+    (Duration::from_secs(1) * (1u32 << retry.min(6))).min(MAX_RETRY_DELAY)
+}
+
+/// GOWA `webhookRetryDelay` (v10.4.0 equal jitter): half the limit is fixed,
+/// the other half scaled by `unit` (`0..1`), so each URL backs off on its own.
+fn retry_wait(retry: u32, unit: f64) -> Duration {
+    let half = retry_limit(retry) / 2;
+    half + half.mul_f64(unit.clamp(0.0, 1.0))
+}
+
+/// GOWA `webhookDeliveryBudget`: every attempt's timeout plus every maximum
+/// wait, the deadline for one URL (65 s with the defaults).
+fn delivery_budget(max_attempts: u32, timeout: Duration) -> Duration {
+    let attempts = max_attempts.max(1);
+    (0..attempts - 1).fold(timeout * attempts, |budget, retry| {
+        budget + retry_limit(retry)
+    })
+}
+
+fn random_unit() -> f64 {
+    (uuid::Uuid::new_v4().as_u128() >> 64) as f64 / u64::MAX as f64
 }
 
 /// Hex HMAC-SHA256 of `<timestamp>.<body>` with `secret` (`X-Webhook-Signature-256`).
@@ -410,6 +434,28 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn retry_waits_use_equal_jitter() {
+        // GOWA v10.4.0: windows 0.5–1, 1–2, 2–4, 4–8 s, … capped at 30–60 s.
+        let secs = |retry, unit| retry_wait(retry, unit).as_secs_f64();
+        assert_eq!((secs(0, 0.0), secs(0, 1.0)), (0.5, 1.0));
+        assert_eq!((secs(1, 0.0), secs(1, 1.0)), (1.0, 2.0));
+        assert_eq!((secs(3, 0.0), secs(3, 1.0)), (4.0, 8.0));
+        assert_eq!((secs(6, 0.0), secs(6, 1.0)), (30.0, 60.0));
+        assert_eq!((secs(19, 0.0), secs(19, 1.0)), (30.0, 60.0));
+        let u = random_unit();
+        assert!((0.0..=1.0).contains(&u));
+    }
+
+    #[test]
+    fn delivery_budget_matches_gowa() {
+        // Five 10 s timeouts plus maximum waits of 1, 2, 4 and 8 s.
+        let ten = Duration::from_secs(10);
+        assert_eq!(delivery_budget(5, ten), Duration::from_secs(65));
+        assert_eq!(delivery_budget(1, ten), ten);
+        assert_eq!(delivery_budget(0, ten), ten);
+    }
 
     #[test]
     fn signature_matches_known_vector() {

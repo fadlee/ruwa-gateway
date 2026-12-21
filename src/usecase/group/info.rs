@@ -64,14 +64,10 @@ fn group_summary_json(jid: &Jid, name: &str, participant_count: u32, created_at:
     })
 }
 
-pub async fn info(
-    device: &DeviceInstance,
-    group_id: &str,
-    account_validation: bool,
-) -> ApiResult<Value> {
+pub async fn info(device: &DeviceInstance, group_id: &str) -> ApiResult<Value> {
     group_required(group_id)?;
     let client = must_login(device)?;
-    let group = group_jid(&client, group_id, account_validation).await?;
+    let group = group_jid(&client, group_id).await?;
     let meta = client
         .groups()
         .fetch_metadata(&group)

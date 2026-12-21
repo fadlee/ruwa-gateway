@@ -16,6 +16,7 @@ pub use device::{
     paired_payload, reachout_timelock_payload, temp_ban_reason, temporary_ban_payload,
 };
 pub use group::{group_info_envelope, group_joined_envelope, group_participants_envelope};
+pub(crate) use message::is_status;
 pub use message::{DeletedView, message_deleted_envelope, message_payload};
 pub use misc::{
     CallOfferView, CallStateView, ChatPresenceView, LabelEditView, LiveMessageView,

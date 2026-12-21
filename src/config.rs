@@ -212,15 +212,6 @@ pub struct Config {
     )]
     pub webhook_max_attempts: u32,
 
-    /// Initial retry wait before doubling (capped at 1m, Go duration).
-    #[arg(
-        long = "webhook-retry-delay",
-        env = "WHATSAPP_WEBHOOK_RETRY_DELAY",
-        default_value = "1s",
-        value_parser = parse_go_duration
-    )]
-    pub webhook_retry_delay: std::time::Duration,
-
     /// Per-attempt HTTP timeout for webhook delivery (Go duration).
     #[arg(
         long = "webhook-timeout",
@@ -320,9 +311,6 @@ pub struct Config {
     /// Skip auto-download for status (`status@broadcast`) media.
     #[arg(long = "ignore-status-media", env = "WHATSAPP_IGNORE_STATUS_MEDIA", default_value_t = false, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub ignore_status_media: bool,
-
-    #[arg(long = "account-validation", env = "WHATSAPP_ACCOUNT_VALIDATION", default_value_t = true, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
-    pub account_validation: bool,
 
     #[arg(long = "ui-enabled", env = "APP_UI_ENABLED", default_value_t = true, action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true")]
     pub ui_enabled: bool,
@@ -700,10 +688,10 @@ mod tests {
         let c = cfg(&[
             "--full-history-sync",
             "true",
-            "--account-validation",
+            "--auto-download-media",
             "false",
         ]);
-        assert!(c.full_history_sync && !c.account_validation);
+        assert!(c.full_history_sync && !c.auto_download_media);
         // A bare flag followed by an option does not swallow it.
         let c = cfg(&["--webhook-insecure-skip-verify", "--port", "3200"]);
         assert!(c.webhook_insecure_skip_verify);
@@ -712,6 +700,14 @@ mod tests {
         let c = cfg(&[]);
         assert!(!c.auto_mark_read && !c.debug && c.auto_download_media && c.ui_enabled);
         assert!(Cli::try_parse_from(["ruwa-gateway", "gowa", "--debug=maybe"]).is_err());
+    }
+
+    #[test]
+    fn removed_gowa_flags_refuse_to_start() {
+        // GOWA v10.4.0 / v10.6.0 refuse these flags; their env vars are ignored.
+        for flag in ["--webhook-retry-delay=1s", "--account-validation=false"] {
+            assert!(Cli::try_parse_from(["ruwa-gateway", "gowa", flag]).is_err());
+        }
     }
 
     #[test]

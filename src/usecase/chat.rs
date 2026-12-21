@@ -502,11 +502,10 @@ pub async fn pin(
     device: &DeviceInstance,
     chat_jid: &str,
     req: PinRequest,
-    account_validation: bool,
 ) -> ApiResult<PinResponse> {
     require_jid(chat_jid)?;
     let client = must_login(device)?;
-    let target = resolve_recipient(&client, chat_jid, account_validation).await?;
+    let target = resolve_recipient(&client, chat_jid).await?;
     let actions = client.chat_actions();
     if req.pinned {
         actions.pin_chat(&target).await
@@ -547,11 +546,10 @@ pub async fn mark_read(
     device: &DeviceInstance,
     chat_jid: &str,
     req: MarkReadRequest,
-    account_validation: bool,
 ) -> ApiResult<MarkReadResponse> {
     require_jid(chat_jid)?;
     let client = must_login(device)?;
-    let target = resolve_recipient(&client, chat_jid, account_validation).await?;
+    let target = resolve_recipient(&client, chat_jid).await?;
     client
         .chat_actions()
         .mark_chat_as_read(&target, req.read, None)
@@ -574,11 +572,10 @@ pub async fn archive(
     device: &DeviceInstance,
     chat_jid: &str,
     req: ArchiveRequest,
-    account_validation: bool,
 ) -> ApiResult<ArchiveResponse> {
     require_jid(chat_jid)?;
     let client = must_login(device)?;
-    let target = resolve_recipient(&client, chat_jid, account_validation).await?;
+    let target = resolve_recipient(&client, chat_jid).await?;
     let actions = client.chat_actions();
     if req.archived {
         actions.archive_chat(&target, None).await
@@ -613,7 +610,6 @@ pub async fn set_disappearing(
     device: &DeviceInstance,
     chat_jid: &str,
     req: DisappearingRequest,
-    account_validation: bool,
 ) -> ApiResult<DisappearingResponse> {
     let mut errors = BTreeMap::new();
     required(&mut errors, "chat_jid", chat_jid);
@@ -625,7 +621,7 @@ pub async fn set_disappearing(
     }
     ozzo(errors)?;
     let client = must_login(device)?;
-    let target = resolve_recipient(&client, chat_jid, account_validation).await?;
+    let target = resolve_recipient(&client, chat_jid).await?;
     match target.server {
         Server::Pn | Server::Lid => client
             .set_chat_disappearing_timer(target.clone(), req.timer_seconds)
@@ -670,7 +666,6 @@ pub async fn request_history(
     device: &DeviceInstance,
     chat_jid: &str,
     mut req: HistoryRequest,
-    account_validation: bool,
 ) -> ApiResult<HistoryResponse> {
     if req.count == 0 {
         req.count = 50;
@@ -692,7 +687,7 @@ pub async fn request_history(
             )
         })?;
     let client = must_login(device)?;
-    let target = resolve_recipient(&client, chat_jid, account_validation).await?;
+    let target = resolve_recipient(&client, chat_jid).await?;
     client
         .fetch_message_history(
             &target,

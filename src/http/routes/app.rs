@@ -32,9 +32,23 @@ async fn info(State(state): State<AppState>) -> Response {
             "max_video_size": crate::media::MAX_VIDEO_SIZE,
             "max_image_size": crate::media::MAX_IMAGE_SIZE,
             "chatwoot_enabled": false,
+            "chatwoot_device_auto_create": false,
             "scheduled_sends": true,
+            // GOWA v10.3–v10.7 feature flags; true once ruwa has the feature.
+            "blast_sends": false,
+            "remove_avatar": false,
+            "newsletter_management": false,
+            "profile_about": false,
+            "group_membership_settings": false,
+            "poll_vote": false,
+            "chat_mute": false,
+            "delete_chat": false,
+            "status_styling": false,
+            "custom_link_preview": false,
             "device_proxy": true,
+            "webhook_headers": true,
             "login_code_body": true,
+            "labels": false,
             "voip": {
                 "enabled": voip_enabled,
                 "available": voip_enabled,
@@ -42,6 +56,8 @@ async fn info(State(state): State<AppState>) -> Response {
                 "version": "native",
             },
             "voice_calls": voip_enabled,
+            // Video needs GOWA's signed worker, which ruwa does not run.
+            "video_calls": false,
             "call_media": voip_enabled,
         }),
     )

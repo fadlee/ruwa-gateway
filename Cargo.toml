@@ -56,6 +56,7 @@ url = "2"
 # WAHA `POST /api/proxy/probe/websocket`; same major as axum's.
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+prost-reflect = { version = "0.16", features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

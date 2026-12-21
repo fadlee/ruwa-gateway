@@ -67,6 +67,8 @@ pub struct DeviceOptions {
     pub proxy: Option<Arc<crate::wa::proxy::Proxy>>,
     /// `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING`.
     pub include_outgoing: bool,
+    /// `WHATSAPP_WEBHOOK_INCLUDE_RAW`.
+    pub include_raw: bool,
     /// Create the `default` slot when the registry is empty (`ruwa gowa`).
     pub create_default: bool,
     /// Reconnect every paired slot at startup (`ruwa gowa`); other modes
@@ -210,6 +212,7 @@ impl DeviceManager {
                 auto_mark_read: manager.opts.auto_mark_read,
                 auto_reply: manager.opts.auto_reply.clone(),
                 presence_on_connect: manager.opts.presence.on_connect.clone(),
+                include_raw: manager.opts.include_raw,
             },
             manager.hub.clone(),
             call_logs,

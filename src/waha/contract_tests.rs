@@ -1469,6 +1469,7 @@ async fn harness(key: ApiKey) -> Harness {
             presence: PresenceOptions::default(),
             proxy: None,
             include_outgoing: true,
+            include_raw: false,
             create_default: false,
             restore_paired: false,
             full_history: None,

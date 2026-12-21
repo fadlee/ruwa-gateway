@@ -108,6 +108,20 @@ pub(super) struct MediaSettings {
     /// `WHATSAPP_AUTO_REPLY` text; empty disables it.
     pub auto_reply: String,
     pub presence_on_connect: String,
+    /// `WHATSAPP_WEBHOOK_INCLUDE_RAW`.
+    pub include_raw: bool,
+}
+
+/// GOWA `createWebhookEvent`: `raw` goes on message events only.
+fn wants_raw(media: &MediaSettings, event: &str) -> bool {
+    media.include_raw
+        && [
+            events::MESSAGE,
+            events::MESSAGE_REACTION,
+            events::MESSAGE_REVOKED,
+            events::MESSAGE_EDITED,
+        ]
+        .contains(&event)
 }
 
 pub(super) async fn run(
@@ -153,7 +167,12 @@ async fn sent_message(
         return;
     };
     let resolver = ClientResolver::new(client, media.clone(), device);
-    let (name, payload) = events::message_payload(&resolver, m).await;
+    let (name, mut payload) = events::message_payload(&resolver, m).await;
+    if wants_raw(media, name) {
+        let info =
+            crate::wa::raw::sent_info_json(&m.chat, &m.sender, &m.id, &m.push_name, m.timestamp);
+        payload.insert("raw".into(), crate::wa::raw::raw_payload(info, &m.message));
+    }
     let mut env = events::envelope(name, &device.jid().unwrap_or_default(), payload);
     add_session_id(device, &mut env);
     webhook.send(name, env, &device.webhook());
@@ -316,7 +335,14 @@ async fn handle(
                 auto_mark_read(&client, media, &m).await;
                 auto_reply(device, &client, media, &m).await;
                 if webhook.enabled() {
-                    let (name, payload) = events::message_payload(&resolver, &m).await;
+                    let (name, mut payload) = events::message_payload(&resolver, &m).await;
+                    if wants_raw(media, name) {
+                        let info = crate::wa::raw::info_json(&inbound.info);
+                        payload.insert(
+                            "raw".into(),
+                            crate::wa::raw::raw_payload(info, &inbound.message),
+                        );
+                    }
                     let mut env =
                         events::envelope(name, &device.jid().unwrap_or_default(), payload);
                     add_session_id(device, &mut env);

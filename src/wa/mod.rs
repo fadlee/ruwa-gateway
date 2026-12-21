@@ -6,6 +6,7 @@ pub mod media;
 pub mod message;
 pub mod newsletter;
 pub mod proxy;
+pub mod raw;
 pub mod voip;
 
 pub use whatsapp_rust as sdk;

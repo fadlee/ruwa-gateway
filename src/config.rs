@@ -156,6 +156,17 @@ pub struct Config {
     )]
     pub webhook_include_outgoing: bool,
 
+    /// Add whatsmeow-shaped message info and the protojson message as `raw`
+    /// to `message`, `message.reaction|revoked|edited` webhooks (may carry
+    /// media keys, URLs and message secrets).
+    #[arg(
+        long = "webhook-include-raw",
+        env = "WHATSAPP_WEBHOOK_INCLUDE_RAW",
+        default_value_t = false,
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
+    )]
+    pub webhook_include_raw: bool,
+
     /// Deliver events of a device that has its own webhook to the global
     /// `WHATSAPP_WEBHOOK` URLs too (default: the device webhook replaces them).
     #[arg(
@@ -725,6 +736,8 @@ mod tests {
         assert_eq!(c.proxy(), Ok(None));
         assert_eq!(c.timezone, chrono_tz::UTC);
         assert!(!c.webhook_include_outgoing);
+        assert!(!c.webhook_include_raw);
+        assert!(cfg(&["--webhook-include-raw"]).webhook_include_raw);
 
         let c = cfg(&[
             "--whatsapp-proxy",

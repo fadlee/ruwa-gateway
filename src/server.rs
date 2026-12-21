@@ -113,6 +113,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
                 },
                 proxy,
                 include_outgoing: cfg.webhook_include_outgoing,
+                include_raw: cfg.webhook_include_raw,
                 create_default: true,
                 restore_paired: true,
                 full_history: cfg.full_history(),

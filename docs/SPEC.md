@@ -255,6 +255,7 @@ Aturan flag (mengikuti cobra GOWA): flag pendek `-p` (`--port`), `-H` (`--host`)
 | `--webhook-device-merge-global` | `WHATSAPP_WEBHOOK_DEVICE_MERGE_GLOBAL` | `false` (`true` = device yang punya webhook sendiri tetap mengirim ke URL global, dengan secret & filter event global; URL yang sama tak dikirim dua kali) |
 | `--webhook-all-device-receipts` | `WHATSAPP_WEBHOOK_ALL_DEVICE_RECEIPTS` | `false` (`true` = receipt `delivery` dari device tertaut kontak ikut diteruskan) |
 | `--webhook-include-outgoing` | `WHATSAPP_WEBHOOK_INCLUDE_OUTGOING` | `false` (`true` = webhook `message` juga untuk pesan yang dikirim lewat API; di GOWA env ini hanya ada di `.env.example`, tidak dibaca kode) |
+| `--webhook-include-raw` | `WHATSAPP_WEBHOOK_INCLUDE_RAW` | `false` (`true` = `payload.raw` di `message`, `message.reaction|revoked|edited`: `info` bentuk `types.MessageInfo` whatsmeow, `message` protojson tanpa wrapper; bisa memuat media key/URL/message secret) |
 | `--whatsapp-proxy` | `WHATSAPP_PROXY` | — (`socks5://`/`socks5h://`/`http://`/`https://`, boleh `user:pass@`; untuk WebSocket + upload/unduh media; URL dari user tetap langsung; URL tak valid → gagal start) |
 | `--presence-on-connect` | `WHATSAPP_PRESENCE_ON_CONNECT` | `unavailable` |
 | `--full-history-sync` | `WHATSAPP_FULL_HISTORY_SYNC` | `false` (`true` = pairing **baru** sebagai `DESKTOP` dan minta riwayat penuh dari HP; potongan riwayat `FULL` ikut disimpan ke chat storage, beda dari GOWA yang membuangnya) |

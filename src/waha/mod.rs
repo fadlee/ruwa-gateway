@@ -155,6 +155,7 @@ pub async fn run(cfg: WahaConfig) -> anyhow::Result<()> {
                 presence: PresenceOptions::default(),
                 proxy,
                 include_outgoing: true,
+                include_raw: false,
                 create_default: false,
                 restore_paired: false,
                 full_history: None,

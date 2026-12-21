@@ -120,7 +120,7 @@ Acuan: release notes `v10.3.0`–`v10.8.0` + diff `docs/upstream/` `v10.2.0` →
   - [x] `POST /user/about`, `DELETE /user/avatar`, `is_business` di `/devices/{id}/status` (disimpan di registry saat pairing)
   - [x] `POST /newsletter/create|mute|unmute`
   - [x] `/send/link` preview kustom (`preview_title|description|thumbnail_url`), styling status teks (`background_color|text_color|font`)
-  - [ ] `WHATSAPP_WEBHOOK_INCLUDE_RAW` (`payload.raw.info|message`) — ditunda: butuh keputusan (lihat HANDOFF)
+  - [x] `WHATSAPP_WEBHOOK_INCLUDE_RAW` (`payload.raw.info|message`; protojson via `prost-reflect` + `src/wa/whatsapp.desc`)
 - [ ] Langkah 3 — `POST /send/interactive` (`SendOptions::extra_stanza_nodes`, node `<biz>`)
 - [ ] Langkah 4 — send pacing: `WHATSAPP_SEND_PACING_*`, `429 SEND_PACING_LIMITED` + `Retry-After`, cooldown 15 menit setelah 5 penolakan
 - [ ] Langkah 5 — Blast (`/send/blasts*`, 7 path) + `sender_ref` di `/devices`

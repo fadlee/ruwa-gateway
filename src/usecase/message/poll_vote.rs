@@ -75,19 +75,6 @@ fn check_options(poll: &PollDefinition, options: &[String]) -> ApiResult<()> {
     Ok(())
 }
 
-/// The other address of a chat: LID for a phone JID and back.
-async fn counterpart(client: &crate::wa::sdk::prelude::Client, chat: &Jid) -> Option<Jid> {
-    let bare = chat.to_non_ad();
-    let entry = client.get_lid_pn_entry(&bare).await.ok().flatten()?;
-    Some(if bare.is_lid() {
-        Jid::pn(&*entry.phone_number)
-    } else if jid::is_pn_user(&bare) {
-        Jid::lid(&*entry.lid)
-    } else {
-        return None;
-    })
-}
-
 pub async fn poll_vote(
     device: &DeviceInstance,
     message_id: &str,
@@ -108,7 +95,7 @@ pub async fn poll_vote(
         candidates.push(requested.to_non_ad());
     }
     candidates.push(chat.clone());
-    if let Some(other) = counterpart(&client, &chat).await {
+    if let Some(other) = crate::usecase::label::counterpart(&client, &chat).await {
         candidates.push(other);
     }
     candidates.dedup();

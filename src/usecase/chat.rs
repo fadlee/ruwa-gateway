@@ -79,6 +79,9 @@ pub struct ChatInfo {
     pub created_at: String,
     pub updated_at: String,
     pub archived: bool,
+    /// Label ids, with `include_labels` (GOWA v10.6.0).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -142,6 +145,8 @@ pub struct ListChatsRequest {
     pub search: String,
     pub has_media: bool,
     pub archived: Option<bool>,
+    pub label_id: String,
+    pub include_labels: bool,
 }
 
 #[derive(Debug, Default)]
@@ -154,6 +159,7 @@ pub struct ChatMessagesRequest {
     pub media_only: bool,
     pub is_from_me: Option<bool>,
     pub search: String,
+    pub include_labels: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -282,6 +288,7 @@ impl Names {
             created_at: format_ts(chat.created_at),
             updated_at: format_ts(chat.updated_at),
             archived: chat.archived,
+            labels: Vec::new(),
         }
     }
 }
@@ -299,6 +306,13 @@ pub async fn list_chats(
     range(&mut errors, "offset", req.offset, 0, None);
     ozzo(errors)?;
 
+    // GOWA filters by label inside its SQL; the labels live in the SDK
+    // here, so the labeled chats become a JID filter.
+    let jids = if req.label_id.is_empty() {
+        None
+    } else {
+        Some(super::label::chats_with_label(device, &req.label_id).await?)
+    };
     let filter = ChatFilter {
         device_id: device.storage_partition(),
         limit: req.limit,
@@ -306,6 +320,7 @@ pub async fn list_chats(
         search_name: req.search,
         has_media: req.has_media,
         archived: req.archived,
+        jids,
     };
     let chats = device
         .chats()
@@ -325,9 +340,19 @@ pub async fn list_chats(
     let normalized = names
         .load(chats.iter().map(|c| c.jid.clone()).collect())
         .await;
+    let mut labels = if req.include_labels && !chats.is_empty() {
+        let jids: Vec<String> = chats.iter().map(|c| c.jid.clone()).collect();
+        super::label::labels_for_chats(device, &jids).await?
+    } else {
+        Default::default()
+    };
     let data = chats
         .iter()
-        .map(|c| names.chat_info(c, normalized.get(&c.jid).and_then(Option::as_ref)))
+        .map(|c| {
+            let mut info = names.chat_info(c, normalized.get(&c.jid).and_then(Option::as_ref));
+            info.labels = labels.remove(&c.jid).unwrap_or_default();
+            info
+        })
         .collect();
     Ok(ListChatsResponse {
         data,
@@ -376,6 +401,14 @@ pub async fn chat_messages(
         total,
     };
 
+    let chat_labels = if req.include_labels {
+        super::label::labels_for_chats(device, std::slice::from_ref(&req.chat_jid))
+            .await?
+            .remove(&req.chat_jid)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let Some(chat) = store
         .get_chat(&partition, &req.chat_jid)
         .await
@@ -390,6 +423,7 @@ pub async fn chat_messages(
             chat_info: ChatInfo {
                 jid: req.chat_jid.clone(),
                 name: names::chat_display_name(&req.chat_jid, jid, "", names.contact(jid)),
+                labels: chat_labels,
                 ..Default::default()
             },
         });
@@ -483,7 +517,8 @@ pub async fn chat_messages(
             }
         })
         .collect();
-    let chat_info = names.chat_info(&chat, normalized.get(&chat.jid).and_then(Option::as_ref));
+    let mut chat_info = names.chat_info(&chat, normalized.get(&chat.jid).and_then(Option::as_ref));
+    chat_info.labels = chat_labels;
     Ok(ChatMessagesResponse {
         data,
         pagination: pagination(total),

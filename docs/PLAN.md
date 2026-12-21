@@ -113,7 +113,7 @@ Acuan: release notes `v10.3.0`–`v10.8.0` + diff `docs/upstream/` `v10.2.0` →
   - [x] `POST /message/{id}/pin`: `duration` tanpa default (hanya anotasi OpenAPI; server tetap 7 hari, tak ada perubahan)
   - [x] Nama dokumen dari URL di-percent-decode (`v10.6.0`, sudah sejak awal); URL link/media/sticker ber-userinfo harus HTTPS (`v10.5.0`, GOWA `httpURL`; mode WAHA tetap longgar); header `X-Device-Id` = `QueryUnescape` (`+` → spasi)
 - Langkah 2 — endpoint yang bisa memakai ulang kode WAHA:
-  - [ ] Labels: `GET|POST /labels`, `PATCH|DELETE /labels/{label_id}`, `POST /chat/{chat_jid}/label`, `GET /chats?label_id|include_labels`, `include_labels` di `/chat/{jid}/messages` (butuh tabel label + sinkron app-state `LabelEditUpdate`/`LabelAssociationUpdate`)
+  - [x] Labels: `GET|POST /labels`, `PATCH|DELETE /labels/{label_id}`, `POST /chat/{chat_jid}/label`, `GET /chats?label_id|include_labels`, `include_labels` di `/chat/{jid}/messages` (dari proyeksi label SDK, tanpa tabel sendiri)
   - [x] `POST /chat/{chat_jid}/mute` (`8h`/`1 minggu`/selamanya, `muted_until`), `POST /chat/{chat_jid}/delete` (app-state berjangkar pesan terbaru lintas alias PN/LID, lalu bersih-bersih lokal; log panggilan tetap)
   - [x] `POST /message/{message_id}/poll-vote` + tabel `poll_definitions` + objek `poll` di webhook `message` (v10.5.0)
   - [x] `POST /group/member-add-mode`, `POST /group/join-approval`, `GET /user/my/groups?participants=true` (+ `search` dan urut nama yang sudah ada sejak v10.2.0)

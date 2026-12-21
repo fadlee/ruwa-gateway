@@ -12,7 +12,7 @@ use axum::{
     extract::{Path, Query, rejection::PathRejection},
     http::{HeaderMap, StatusCode, header::CONTENT_TYPE},
     response::Response,
-    routing::{get, post},
+    routing::{get, patch, post},
 };
 use serde::de::DeserializeOwned;
 
@@ -21,7 +21,7 @@ use crate::{
     http::{AppState, device_scope::Device, pagination, response},
     usecase::{
         chat::{self, ChatMessagesRequest, ListChatsRequest},
-        chat_manage,
+        chat_manage, label,
     },
 };
 
@@ -36,6 +36,12 @@ pub fn router() -> Router<AppState> {
         .route("/chat/{chat_jid}/history", post(history))
         .route("/chat/{chat_jid}/mute", post(mute))
         .route("/chat/{chat_jid}/delete", post(delete))
+        .route("/chat/{chat_jid}/label", post(label_chat))
+        .route("/labels", get(list_labels).post(create_label))
+        .route(
+            "/labels/{label_id}",
+            patch(update_label).delete(delete_label),
+        )
 }
 
 fn bad_request(message: impl Into<String>) -> ApiError {
@@ -86,6 +92,8 @@ async fn list_chats(
         search: q_str(&q, "search"),
         has_media: pagination::parse_opt_bool(&q, "has_media")?.unwrap_or(false),
         archived: pagination::parse_opt_bool(&q, "archived")?,
+        label_id: q_str(&q, "label_id"),
+        include_labels: pagination::parse_opt_bool(&q, "include_labels")?.unwrap_or(false),
     };
     let res = chat::list_chats(&device, req).await?;
     Ok(response::success("Success get chat list", res))
@@ -106,6 +114,7 @@ async fn messages(
         media_only: pagination::parse_opt_bool(&q, "media_only")?.unwrap_or(false),
         is_from_me: pagination::parse_opt_bool(&q, "is_from_me")?,
         search: q_str(&q, "search"),
+        include_labels: pagination::parse_opt_bool(&q, "include_labels")?.unwrap_or(false),
     };
     let res = chat::chat_messages(&device, req).await?;
     Ok(response::success("Success get chat messages", res))
@@ -235,4 +244,63 @@ async fn history(
         "History sync requested successfully",
         res,
     ))
+}
+
+/// `GET /labels` (GOWA v10.6.0).
+async fn list_labels(
+    Extension(Device(device)): Extension<Device>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let (limit, offset) = pagination::parse_collection_page(&q)?;
+    let labels = label::list(&device).await?;
+    Ok(response::success(
+        "Success get labels",
+        pagination::paginate(labels, limit, offset),
+    ))
+}
+
+async fn create_label(
+    Extension(Device(device)): Extension<Device>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let req = bind(&headers, &body)?;
+    let res = label::create(&device, req).await?;
+    Ok(response::success("Label created", res))
+}
+
+async fn update_label(
+    Extension(Device(device)): Extension<Device>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let req = bind(&headers, &body)?;
+    let res = label::update(&device, &id, req).await?;
+    Ok(response::success("Label updated", res))
+}
+
+async fn delete_label(
+    Extension(Device(device)): Extension<Device>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    label::delete(&device, &id).await?;
+    Ok(response::success("Label deleted", serde_json::Value::Null))
+}
+
+async fn label_chat(
+    Extension(Device(device)): Extension<Device>,
+    path: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let jid = chat_jid(path)?;
+    let req: label::LabelChatRequest = bind(&headers, &body)?;
+    let res = label::label_chat(&device, &jid, req).await?;
+    let message = if res.labeled {
+        "Label added to chat"
+    } else {
+        "Label removed from chat"
+    };
+    Ok(response::success(message, res))
 }

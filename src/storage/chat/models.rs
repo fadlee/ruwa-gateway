@@ -205,6 +205,8 @@ pub struct ChatFilter {
     pub search_name: String,
     pub has_media: bool,
     pub archived: Option<bool>,
+    /// Only these chat JIDs (the `label_id` filter).
+    pub jids: Option<Vec<String>>,
 }
 
 /// GOWA `MessageFilter`.

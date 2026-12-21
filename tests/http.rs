@@ -2162,7 +2162,7 @@ async fn v10_app_info_and_prometheus_metrics() {
     }
     assert_eq!(body["results"]["webhook_headers"], true);
     // Features ruwa does not have yet stay off.
-    for key in ["blast_sends", "labels", "video_calls"] {
+    for key in ["blast_sends", "video_calls"] {
         assert_eq!(body["results"][key], false, "{key}");
     }
 
@@ -2738,4 +2738,123 @@ async fn poll_vote_validates_then_needs_login() {
         assert_eq!(status, StatusCode::CONFLICT, "{payload}");
         assert_eq!(body["code"], "DEVICE_NOT_READY");
     }
+}
+
+#[tokio::test]
+async fn labels_validate_then_need_login() {
+    // GOWA v10.6.0 `/labels*` and `POST /chat/{chat_jid}/label`.
+    let h = harness().await;
+    // No session: storage knows no labels yet.
+    let (status, body) = call(&h.app, get("/labels")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["message"], "Success get labels");
+    assert_eq!(
+        body["results"],
+        serde_json::json!({"data": [], "pagination": {"limit": 0, "offset": 0, "total": 0}})
+    );
+    let (status, _) = call(&h.app, get("/labels?limit=101")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let send = |method: &str, uri: &str, body: &'static str| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    for (method, uri, payload, code, message) in [
+        (
+            "POST",
+            "/labels",
+            "{bad",
+            "BAD_REQUEST",
+            "Invalid request body",
+        ),
+        (
+            "POST",
+            "/labels",
+            "{}",
+            "VALIDATION_ERROR",
+            "name: cannot be blank.",
+        ),
+        (
+            "POST",
+            "/labels",
+            r#"{"name":"VIP","color":20}"#,
+            "VALIDATION_ERROR",
+            "color: must be no greater than 19.",
+        ),
+        (
+            "PATCH",
+            "/labels/1",
+            "{}",
+            "VALIDATION_ERROR",
+            "name or color is required",
+        ),
+        (
+            "PATCH",
+            "/labels/1",
+            r#"{"name":"  "}"#,
+            "VALIDATION_ERROR",
+            "name: must not be blank.",
+        ),
+        (
+            "POST",
+            "/chat/628123456789@s.whatsapp.net/label",
+            "{bad",
+            "BAD_REQUEST",
+            "Invalid request body",
+        ),
+        (
+            "POST",
+            "/chat/628123456789@s.whatsapp.net/label",
+            "{}",
+            "VALIDATION_ERROR",
+            "label_id: cannot be blank; labeled: is required.",
+        ),
+    ] {
+        let (status, body) = call(&h.app, send(method, uri, payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri} {payload}");
+        assert_eq!(body["code"], code, "{method} {uri} {payload}");
+        assert_eq!(body["message"], message, "{method} {uri} {payload}");
+    }
+    for (method, uri, payload) in [
+        ("POST", "/labels", r#"{"name":"VIP","color":3}"#),
+        ("PATCH", "/labels/1", r#"{"color":3}"#),
+        ("DELETE", "/labels/1", ""),
+        (
+            "POST",
+            "/chat/628123456789@s.whatsapp.net/label",
+            r#"{"label_id":"1","labeled":false}"#,
+        ),
+    ] {
+        let (status, body) = call(&h.app, send(method, uri, payload)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {uri}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY");
+    }
+}
+
+#[tokio::test]
+async fn chats_label_filter_and_include_labels() {
+    let h = harness().await;
+    seed_chats(&h).await;
+    // No label carries any stored chat yet.
+    let (status, body) = call(&h.app, get("/chats?label_id=5")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["results"]["pagination"]["total"], 0);
+    // include_labels leaves `labels` out of chats without labels.
+    let (_, body) = call(&h.app, get("/chats?include_labels=true")).await;
+    let data = body["results"]["data"].as_array().unwrap();
+    assert_eq!(data.len(), 3);
+    assert!(data.iter().all(|c| c.get("labels").is_none()));
+    let (status, body) = call(
+        &h.app,
+        get("/chat/628222@s.whatsapp.net/messages?include_labels=true"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["results"]["chat_info"].get("labels").is_none());
+    let (status, _) = call(&h.app, get("/chats?include_labels=maybe")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

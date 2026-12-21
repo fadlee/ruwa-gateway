@@ -131,7 +131,8 @@ Semua response JSON:
 | send (lanjut) | `/send/sticker`, `/send/poll`, `/send/presence`, `/send/chat-presence` | M3 |
 | user | `/user/check`, `/user/info`, `/user/avatar` (GET/POST/DELETE), `/user/about`, `/user/pushname`, `/user/my/*`, `/user/business-profile`, `/user/presence/subscribe` | M2 (`check`,`info`) / M3 / GOWA v10.8.0 (`about`, hapus avatar) |
 | message | `/message/{id}/revoke|delete|reaction|update|read|played|star|unstar|forward|download|poll-vote` | M3 |
-| chat | `/chats`, `/chat/{jid}/messages`, `/history`, `/pin`, `/disappearing`, `/archive`, `/read`, `/mute`, `/delete` | M3 / GOWA v10.8.0 (`mute`, `delete`) |
+| chat | `/chats` (`label_id`, `include_labels`), `/chat/{jid}/messages` (`include_labels`), `/history`, `/pin`, `/disappearing`, `/archive`, `/read`, `/mute`, `/delete`, `/label` | M3 / GOWA v10.8.0 (`mute`, `delete`, label) |
+| labels | `GET|POST /labels`, `PATCH|DELETE /labels/{label_id}` | GOWA v10.6.0 |
 | group | semua `/group/*` | M3 |
 | newsletter | semua `/newsletter/*` | M4 |
 | schedule | `/send/schedules*` + field `scheduled_at` di send | M4 |

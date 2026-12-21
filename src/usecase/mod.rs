@@ -7,6 +7,7 @@ pub mod chat;
 pub mod chat_manage;
 pub mod device;
 pub mod group;
+pub mod label;
 pub mod message;
 pub mod names;
 pub mod newsletter;

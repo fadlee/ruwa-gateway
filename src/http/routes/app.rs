@@ -48,7 +48,7 @@ async fn info(State(state): State<AppState>) -> Response {
             "device_proxy": true,
             "webhook_headers": true,
             "login_code_body": true,
-            "labels": false,
+            "labels": true,
             "voip": {
                 "enabled": voip_enabled,
                 "available": voip_enabled,

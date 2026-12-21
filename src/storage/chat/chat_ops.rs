@@ -124,6 +124,9 @@ impl ChatStore {
         if let Some(archived) = filter.archived {
             q = q.filter(chats::archived.eq(archived));
         }
+        if let Some(jids) = &filter.jids {
+            q = q.filter(chats::jid.eq_any(jids.clone()));
+        }
         q
     }
 

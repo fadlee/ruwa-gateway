@@ -255,6 +255,7 @@ async fn status(State(state): State<AppState>, Path(id): Path<String>) -> ApiRes
             "jid": device.jid().unwrap_or_default(),
             "is_connected": connected,
             "is_logged_in": logged_in,
+            "is_business": logged_in && device.is_business(),
         }),
     ))
 }

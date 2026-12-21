@@ -25,8 +25,9 @@ use crate::{
     },
     media,
     usecase::group::{
-        self as g, Action, AnnounceRequest, CreateRequest, JoinRequest, LeaveRequest,
-        LockedRequest, NameRequest, ParticipantRequest, PhotoResponse, RequestAction, TopicRequest,
+        self as g, Action, AnnounceRequest, CreateRequest, JoinApprovalRequest, JoinRequest,
+        LeaveRequest, LockedRequest, MemberAddModeRequest, NameRequest, ParticipantRequest,
+        PhotoResponse, RequestAction, TopicRequest,
     },
     wa::jid::sanitize_phone,
 };
@@ -49,6 +50,8 @@ pub fn router() -> Router<AppState> {
         .route("/group/photo", post(photo))
         .route("/group/name", post(name))
         .route("/group/locked", post(locked))
+        .route("/group/member-add-mode", post(member_add_mode))
+        .route("/group/join-approval", post(join_approval))
         .route("/group/announce", post(announce))
         .route("/group/topic", post(topic))
         .route("/group/invite-link", get(invite_link))
@@ -384,6 +387,30 @@ async fn locked(
     };
     g::set_locked(&device, req).await?;
     Ok(response::success(message, serde_json::Value::Null))
+}
+
+async fn member_add_mode(
+    Extension(Device(device)): Extension<Device>,
+    Body(mut req): Body<MemberAddModeRequest>,
+) -> ApiResult<Response> {
+    req.group_id = sanitize_phone(&req.group_id);
+    g::set_member_add_mode(&device, req).await?;
+    Ok(response::success(
+        "Group member add mode updated",
+        serde_json::Value::Null,
+    ))
+}
+
+async fn join_approval(
+    Extension(Device(device)): Extension<Device>,
+    Body(mut req): Body<JoinApprovalRequest>,
+) -> ApiResult<Response> {
+    req.group_id = sanitize_phone(&req.group_id);
+    g::set_join_approval(&device, req).await?;
+    Ok(response::success(
+        "Group join approval updated",
+        serde_json::Value::Null,
+    ))
 }
 
 async fn announce(

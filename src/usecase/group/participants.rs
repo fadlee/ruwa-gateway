@@ -53,7 +53,7 @@ pub async fn manage_participants(
         .collect())
 }
 
-fn participant_view(
+pub(super) fn participant_view(
     p: &crate::wa::sdk::GroupParticipant,
     phone: Option<&Jid>,
     names: &HashMap<String, String>,

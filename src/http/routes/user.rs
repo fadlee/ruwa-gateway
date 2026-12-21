@@ -70,11 +70,29 @@ async fn my_groups(
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult<Response> {
     let (limit, offset) = pagination::parse_collection_page(&q)?;
-    let res = group::my_groups(&device).await?;
-    Ok(response::success(
-        "Success get list groups",
-        pagination::paginate(res, limit, offset),
-    ))
+    let participants = match q.get("participants") {
+        None => false,
+        Some(raw) => go_parse_bool(raw).ok_or_else(|| {
+            crate::error::ApiError::validation("participants: must be a boolean.")
+        })?,
+    };
+    let req = group::MyGroupsRequest {
+        search: q.get("search").cloned().unwrap_or_default(),
+        participants,
+        limit,
+        offset,
+    };
+    let res = group::my_groups(&device, req).await?;
+    Ok(response::success("Success get list groups", res))
+}
+
+/// Go `strconv.ParseBool`.
+fn go_parse_bool(raw: &str) -> Option<bool> {
+    match raw {
+        "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
+        "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
+        _ => None,
+    }
 }
 
 async fn my_privacy(Extension(Device(device)): Extension<Device>) -> ApiResult<Response> {

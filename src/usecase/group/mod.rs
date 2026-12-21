@@ -4,9 +4,12 @@ mod info;
 mod participants;
 mod settings;
 
-pub use info::{info, my_groups};
+pub use info::{MyGroupsRequest, info, my_groups};
 pub use participants::{join_requests, manage_join_requests, manage_participants, participants};
-pub use settings::{set_announce, set_locked, set_name, set_photo, set_topic};
+pub use settings::{
+    set_announce, set_join_approval, set_locked, set_member_add_mode, set_name, set_photo,
+    set_topic,
+};
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -99,6 +102,28 @@ pub struct AnnounceRequest {
     pub group_id: String,
     #[serde(deserialize_with = "lenient_bool")]
     pub announce: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MemberAddModeRequest {
+    pub group_id: String,
+    pub member_add_mode: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct JoinApprovalRequest {
+    pub group_id: String,
+    /// `None` when omitted or `null` (GOWA `*bool` with `NotNil`).
+    #[serde(deserialize_with = "lenient_opt_bool")]
+    pub join_approval: Option<bool>,
+}
+
+fn lenient_opt_bool<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    #[derive(Deserialize)]
+    struct Wrap(#[serde(deserialize_with = "lenient_bool")] bool);
+    Ok(Option::<Wrap>::deserialize(d)?.map(|Wrap(v)| v))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -438,5 +463,17 @@ mod tests {
         assert!(!form.announce);
         let missing: AnnounceRequest = serde_json::from_str(r#"{"group_id":"1"}"#).unwrap();
         assert!(!missing.announce);
+        for (body, want) in [
+            (r#"{"join_approval":true}"#, Some(true)),
+            (r#"{"join_approval":false}"#, Some(false)),
+            (r#"{"join_approval":null}"#, None),
+            ("{}", None),
+        ] {
+            let req: JoinApprovalRequest = serde_json::from_str(body).unwrap();
+            assert_eq!(req.join_approval, want, "{body}");
+        }
+        let form: JoinApprovalRequest =
+            serde_html_form::from_str("group_id=1&join_approval=1").unwrap();
+        assert_eq!(form.join_approval, Some(true));
     }
 }

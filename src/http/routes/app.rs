@@ -39,7 +39,7 @@ async fn info(State(state): State<AppState>) -> Response {
             "remove_avatar": true,
             "newsletter_management": false,
             "profile_about": true,
-            "group_membership_settings": false,
+            "group_membership_settings": true,
             "poll_vote": false,
             "chat_mute": true,
             "delete_chat": true,

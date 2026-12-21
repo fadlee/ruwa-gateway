@@ -198,6 +198,9 @@ async fn handle(
             tracing::info!(device = %device.id(), jid = %ok.id, "paired");
             let jid_str = ok.id.to_non_ad().to_string();
             device.set_jid(Some(jid_str.clone())).await;
+            device
+                .set_business(super::business_account(&ok.platform, &ok.business_name))
+                .await;
             // A fresh link gets every contact with its first sync.
             super::backfill::mark_contacts_resynced(device.dir());
             hub.publish(

@@ -57,6 +57,8 @@ pub struct DeviceInstance {
     handle: Mutex<Option<BotHandle>>,
     client: StdRwLock<Option<Arc<Client>>>,
     jid: StdRwLock<Option<String>>,
+    /// GOWA `isBusiness`: captured when the account pairs, kept across restarts.
+    is_business: AtomicBool,
     pub qr: watch::Sender<Option<QrCode>>,
     pub pair: watch::Sender<Option<PairCode>>,
     /// Set while this process logs the slot out, so the resulting
@@ -103,6 +105,7 @@ impl DeviceInstance {
             full_history: StdRwLock::new(None),
             handle: Mutex::new(None),
             client: StdRwLock::new(None),
+            is_business: AtomicBool::new(record.is_business),
             jid: StdRwLock::new(jid),
             qr: watch::channel(None).0,
             pair: watch::channel(None).0,
@@ -216,7 +219,22 @@ impl DeviceInstance {
     }
 
     /// Record the paired account (or clear it) in memory and the registry.
+    /// GOWA v10.6.0 `is_business`: a paired business account.
+    pub fn is_business(&self) -> bool {
+        self.is_business.load(Ordering::SeqCst)
+    }
+
+    pub(super) async fn set_business(&self, is_business: bool) {
+        self.is_business.store(is_business, Ordering::SeqCst);
+        if let Err(error) = self.registry.set_business(&self.id, is_business).await {
+            tracing::warn!(device = %self.id, %error, "could not persist business flag");
+        }
+    }
+
     pub(super) async fn set_jid(&self, jid: Option<String>) {
+        if jid.is_none() {
+            self.set_business(false).await;
+        }
         *self.jid.write().expect("jid lock") = jid.clone();
         let name = if jid.is_some() {
             self.display_name()

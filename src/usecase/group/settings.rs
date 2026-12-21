@@ -1,10 +1,15 @@
-//! Group metadata mutations (photo, name, locked, announce, topic).
+//! Group metadata mutations (photo, name, locked, announce, topic, member
+//! add mode, join approval).
 
 use std::collections::BTreeMap;
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use super::{
-    AnnounceRequest, LockedRequest, MAX_NAME_CHARS, NameRequest, TopicRequest, blank, group_jid,
-    group_required,
+    AnnounceRequest, JoinApprovalRequest, LockedRequest, MAX_NAME_CHARS, MemberAddModeRequest,
+    NameRequest, TopicRequest, blank, group_jid, group_required,
 };
 use crate::{
     device::DeviceInstance,
@@ -14,7 +19,9 @@ use crate::{
         chat::{ozzo, required},
         send::must_login,
     },
-    wa::sdk::{GroupDescription, GroupSubject, PreviousDescription},
+    wa::sdk::{
+        GroupDescription, GroupSubject, MemberAddMode, MembershipApprovalMode, PreviousDescription,
+    },
 };
 
 /// `None` removes the photo. Returns the new picture id (empty on removal).
@@ -98,6 +105,70 @@ pub async fn set_topic(device: &DeviceInstance, req: TopicRequest) -> ApiResult<
     client
         .groups()
         .set_description(group, description, PreviousDescription::Resolve)
+        .await
+        .map_err(ApiError::internal)
+}
+
+/// GOWA `groupJID` (validations/group_validation.go).
+static GROUP_JID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9]+(-[0-9]+)?@g\.us$").expect("valid regex"));
+
+/// ozzo `Required` then `Match(groupJID)`.
+fn group_id_rule(errors: &mut BTreeMap<&'static str, String>, group_id: &str) {
+    if group_id.is_empty() {
+        errors.insert("group_id", "cannot be blank".to_owned());
+    } else if !GROUP_JID.is_match(group_id) {
+        errors.insert("group_id", "must be in a valid format".to_owned());
+    }
+}
+
+/// GOWA v10.6.0 `SetGroupMemberAddMode`: `admin_add` or `all_member_add`.
+pub async fn set_member_add_mode(
+    device: &DeviceInstance,
+    req: MemberAddModeRequest,
+) -> ApiResult<()> {
+    let mut errors = BTreeMap::new();
+    group_id_rule(&mut errors, &req.group_id);
+    let mode = match req.member_add_mode.as_str() {
+        "" => {
+            errors.insert("member_add_mode", "cannot be blank".to_owned());
+            None
+        }
+        "admin_add" => Some(MemberAddMode::AdminAdd),
+        "all_member_add" => Some(MemberAddMode::AllMemberAdd),
+        _ => {
+            errors.insert("member_add_mode", "must be a valid value".to_owned());
+            None
+        }
+    };
+    ozzo(errors)?;
+    let client = must_login(device)?;
+    let group = group_jid(&client, &req.group_id).await?;
+    client
+        .groups()
+        .set_member_add_mode(group, mode.unwrap_or_default())
+        .await
+        .map_err(ApiError::internal)
+}
+
+/// GOWA v10.6.0 `SetGroupJoinApproval`.
+pub async fn set_join_approval(device: &DeviceInstance, req: JoinApprovalRequest) -> ApiResult<()> {
+    let mut errors = BTreeMap::new();
+    group_id_rule(&mut errors, &req.group_id);
+    if req.join_approval.is_none() {
+        errors.insert("join_approval", "is required".to_owned());
+    }
+    ozzo(errors)?;
+    let client = must_login(device)?;
+    let group = group_jid(&client, &req.group_id).await?;
+    let mode = if req.join_approval == Some(true) {
+        MembershipApprovalMode::On
+    } else {
+        MembershipApprovalMode::Off
+    };
+    client
+        .groups()
+        .set_membership_approval(group, mode)
         .await
         .map_err(ApiError::internal)
 }

@@ -137,6 +137,15 @@ pub struct DeviceManager {
     hub: hub::Hub,
 }
 
+/// GOWA `businessAccount`: a WhatsApp Business platform at pairing, or a
+/// business name.
+pub(crate) fn business_account(platform: &str, business_name: &str) -> bool {
+    matches!(
+        platform.trim().to_ascii_uppercase().as_str(),
+        "SMBA" | "SMBI" | "SMB_ANDROID" | "SMB_IOS"
+    ) || !business_name.trim().is_empty()
+}
+
 pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -373,6 +382,16 @@ impl DeviceManager {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn business_account_matches_gowa() {
+        use super::business_account;
+        assert!(business_account("smba", ""));
+        assert!(business_account(" SMB_IOS ", ""));
+        assert!(business_account("android", "Toko"));
+        assert!(!business_account("android", " "));
+        assert!(!business_account("", ""));
+    }
+
     use super::*;
 
     #[test]

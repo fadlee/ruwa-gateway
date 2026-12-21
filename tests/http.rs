@@ -443,7 +443,7 @@ async fn devices_crud() {
     let (_, body) = call(&h.app, get("/devices/sales/status")).await;
     assert_eq!(
         body["results"],
-        serde_json::json!({"device_id":"sales","jid":"","is_connected":false,"is_logged_in":false})
+        serde_json::json!({"device_id":"sales","jid":"","is_connected":false,"is_logged_in":false,"is_business":false})
     );
 
     // With three slots, device-scoped routes need an id.
@@ -2560,4 +2560,64 @@ async fn chat_delete_validates_then_needs_login() {
         assert_eq!(status, StatusCode::CONFLICT, "{jid}");
         assert_eq!(body["code"], "DEVICE_NOT_READY");
     }
+}
+
+#[tokio::test]
+async fn group_member_add_mode_and_join_approval_validate_then_need_login() {
+    // GOWA v10.6.0 `POST /group/member-add-mode` and `/group/join-approval`.
+    let h = harness().await;
+    for (uri, payload, message) in [
+        (
+            "/group/member-add-mode",
+            r#"{"group_id":"120363@g.us","member_add_mode":"everyone"}"#,
+            "member_add_mode: must be a valid value.",
+        ),
+        (
+            "/group/member-add-mode",
+            "{}",
+            "group_id: cannot be blank; member_add_mode: cannot be blank.",
+        ),
+        (
+            "/group/member-add-mode",
+            r#"{"group_id":"628123@s.whatsapp.net","member_add_mode":"admin_add"}"#,
+            "group_id: must be in a valid format.",
+        ),
+        (
+            "/group/join-approval",
+            r#"{"group_id":"120363@g.us","join_approval":null}"#,
+            "join_approval: is required.",
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(uri, payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {payload}");
+        assert_eq!(body["code"], "VALIDATION_ERROR");
+        assert_eq!(body["message"], message);
+    }
+    for (uri, payload) in [
+        (
+            "/group/member-add-mode",
+            r#"{"group_id":"120363@g.us","member_add_mode":"all_member_add"}"#,
+        ),
+        (
+            "/group/join-approval",
+            r#"{"group_id":"120363@g.us","join_approval":false}"#,
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(uri, payload)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{uri}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY");
+    }
+}
+
+#[tokio::test]
+async fn my_groups_participants_must_be_a_boolean() {
+    // GOWA v10.8.0 `GET /user/my/groups?participants=`.
+    let h = harness().await;
+    let (status, body) = call(&h.app, get("/user/my/groups?participants=yes")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "VALIDATION_ERROR");
+    assert_eq!(body["message"], "participants: must be a boolean.");
+    let (status, body) = call(&h.app, get("/user/my/groups?participants=true&search=x")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
 }

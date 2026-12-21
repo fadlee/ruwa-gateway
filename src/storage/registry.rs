@@ -20,6 +20,7 @@ diesel::table! {
         updated_at -> BigInt,
         proxy_url -> Text,
         webhook_headers -> Text,
+        is_business -> Bool,
     }
 }
 
@@ -38,6 +39,8 @@ pub struct DeviceRecord {
     pub updated_at: i64,
     pub proxy_url: String,
     pub webhook_headers: String,
+    /// GOWA v10.6.0: the paired account is a WhatsApp Business account.
+    pub is_business: bool,
 }
 
 /// Per-device webhook settings as the API exposes them.
@@ -66,6 +69,7 @@ impl DeviceRecord {
             updated_at: now,
             proxy_url: String::new(),
             webhook_headers: "{}".to_owned(),
+            is_business: false,
         }
     }
 
@@ -142,6 +146,19 @@ impl Registry {
                         devices::display_name.eq(name),
                         devices::updated_at.eq(now),
                     ))
+                    .execute(c)
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Record whether the paired account is a business account.
+    pub async fn set_business(&self, device_id: &str, is_business: bool) -> anyhow::Result<()> {
+        let id = device_id.to_owned();
+        self.db
+            .run(move |c| {
+                diesel::update(devices::table.find(id))
+                    .set(devices::is_business.eq(is_business))
                     .execute(c)
             })
             .await?;

@@ -129,9 +129,9 @@ Semua response JSON:
 | devices | `/devices`, `/devices/{id}`, `/devices/{id}/login`, `/login/code`, `/logout`, `/reconnect`, `/status`, `/webhook` | M2 |
 | send (dasar) | `/send/message`, `/send/image`, `/send/file`, `/send/audio`, `/send/video`, `/send/location`, `/send/contact`, `/send/link` | M1 (message) / M2 (media) |
 | send (lanjut) | `/send/sticker`, `/send/poll`, `/send/presence`, `/send/chat-presence` | M3 |
-| user | `/user/check`, `/user/info`, `/user/avatar`, `/user/pushname`, `/user/my/*`, `/user/business-profile`, `/user/presence/subscribe` | M2 (`check`,`info`) / M3 |
+| user | `/user/check`, `/user/info`, `/user/avatar` (GET/POST/DELETE), `/user/about`, `/user/pushname`, `/user/my/*`, `/user/business-profile`, `/user/presence/subscribe` | M2 (`check`,`info`) / M3 / GOWA v10.8.0 (`about`, hapus avatar) |
 | message | `/message/{id}/revoke|delete|reaction|update|read|played|star|unstar|forward|download` | M3 |
-| chat | `/chats`, `/chat/{jid}/messages`, `/history`, `/pin`, `/disappearing`, `/archive` | M3 |
+| chat | `/chats`, `/chat/{jid}/messages`, `/history`, `/pin`, `/disappearing`, `/archive`, `/read`, `/mute`, `/delete` | M3 / GOWA v10.8.0 (`mute`, `delete`) |
 | group | semua `/group/*` | M3 |
 | newsletter | semua `/newsletter/*` | M4 |
 | schedule | `/send/schedules*` + field `scheduled_at` di send | M4 |
@@ -215,7 +215,7 @@ contoh JSON di `webhook-payload.md` persis. Setiap contoh di dokumen itu menjadi
 | File | Isi | Owner |
 |---|---|---|
 | `storages/devices/<storage_key>/session.db` (`storage_key` = id bila aman sebagai nama file, selain itu `x`+hex) | state protokol (keys, sessions, app state) | whatsapp-rust `SqliteStore` |
-| `storages/ruwa.db` | `devices` (slot, `storage_key`, jid, webhook cfg), `chats`, `messages`, `message_reactions`, `message_edits`, `poll_definitions`, `scheduled_sends` | ruwa-gateway (diesel migrations) |
+| `storages/ruwa.db` | `devices` (slot, `storage_key`, jid, webhook cfg, proxy, `is_business`), `chats`, `messages`, `message_reactions`, `message_edits`, `poll_definitions`, `scheduled_sends` | ruwa-gateway (diesel migrations) |
 | `statics/media/` | media terunduh (`WHATSAPP_AUTO_DOWNLOAD_MEDIA`), disajikan publik di `/statics/media` seperti GOWA | ruwa-gateway |
 | `statics/qrcode/` | PNG QR | ruwa-gateway |
 

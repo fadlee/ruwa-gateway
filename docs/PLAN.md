@@ -113,14 +113,14 @@ Acuan: release notes `v10.3.0`–`v10.8.0` + diff `docs/upstream/` `v10.2.0` →
   - [x] `POST /message/{id}/pin`: `duration` tanpa default (hanya anotasi OpenAPI; server tetap 7 hari, tak ada perubahan)
   - [x] Nama dokumen dari URL di-percent-decode (`v10.6.0`, sudah sejak awal); URL link/media/sticker ber-userinfo harus HTTPS (`v10.5.0`, GOWA `httpURL`; mode WAHA tetap longgar); header `X-Device-Id` = `QueryUnescape` (`+` → spasi)
 - Langkah 2 — endpoint yang bisa memakai ulang kode WAHA:
-  - [ ] Labels: `GET|POST /labels`, `PATCH|DELETE /labels/{label_id}`, `POST /chat/{chat_jid}/label`, `GET /chats?label_id|include_labels`, `include_labels` di `/chat/{jid}/messages`
-  - [ ] `POST /chat/{chat_jid}/mute`, `POST /chat/{chat_jid}/delete`
-  - [ ] `POST /message/{message_id}/poll-vote`
-  - [ ] `POST /group/member-add-mode`, `POST /group/join-approval`, `GET /user/my/groups?participants=true`
-  - [ ] `POST /user/about`, `DELETE /user/avatar`, `is_business` di `/devices/{id}/status`
-  - [ ] `POST /newsletter/create|mute|unmute`
-  - [ ] `/send/link` preview kustom (`preview_title|description|thumbnail_url`), styling status teks (`background_color|text_color|font`)
-  - [ ] `WHATSAPP_WEBHOOK_INCLUDE_RAW` (`payload.raw.info|message`)
+  - [ ] Labels: `GET|POST /labels`, `PATCH|DELETE /labels/{label_id}`, `POST /chat/{chat_jid}/label`, `GET /chats?label_id|include_labels`, `include_labels` di `/chat/{jid}/messages` (butuh tabel label + sinkron app-state `LabelEditUpdate`/`LabelAssociationUpdate`)
+  - [x] `POST /chat/{chat_jid}/mute` (`8h`/`1 minggu`/selamanya, `muted_until`), `POST /chat/{chat_jid}/delete` (app-state berjangkar pesan terbaru lintas alias PN/LID, lalu bersih-bersih lokal; log panggilan tetap)
+  - [ ] `POST /message/{message_id}/poll-vote` (butuh penyimpanan definisi poll per device+chat dan objek `poll` di webhook `message` v10.5.0 — belum ada di mode gowa)
+  - [x] `POST /group/member-add-mode`, `POST /group/join-approval`, `GET /user/my/groups?participants=true` (+ `search` dan urut nama yang sudah ada sejak v10.2.0)
+  - [x] `POST /user/about`, `DELETE /user/avatar`, `is_business` di `/devices/{id}/status` (disimpan di registry saat pairing)
+  - [x] `POST /newsletter/create|mute|unmute`
+  - [x] `/send/link` preview kustom (`preview_title|description|thumbnail_url`), styling status teks (`background_color|text_color|font`)
+  - [ ] `WHATSAPP_WEBHOOK_INCLUDE_RAW` (`payload.raw.info|message`) — ditunda: butuh keputusan (lihat HANDOFF)
 - [ ] Langkah 3 — `POST /send/interactive` (`SendOptions::extra_stanza_nodes`, node `<biz>`)
 - [ ] Langkah 4 — send pacing: `WHATSAPP_SEND_PACING_*`, `429 SEND_PACING_LIMITED` + `Retry-After`, cooldown 15 menit setelah 5 penolakan
 - [ ] Langkah 5 — Blast (`/send/blasts*`, 7 path) + `sender_ref` di `/devices`

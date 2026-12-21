@@ -3,7 +3,7 @@
 use diesel::prelude::*;
 
 use super::{
-    Chat, ChatFilter, ChatStore, chats, clamp_limit, like_pattern, message_edits,
+    Chat, ChatFilter, ChatStore, Message, chats, clamp_limit, like_pattern, message_edits,
     message_reactions, messages, upsert_chat,
 };
 
@@ -150,6 +150,107 @@ impl ChatStore {
         self.db
             .run(move |c| Self::chat_query(&filter).count().get_result(c))
             .await
+    }
+
+    /// GOWA `GetNewestMessageAnchor`: the newest stored message (calls
+    /// excluded) across every JID the chat may be stored under.
+    pub async fn newest_message(
+        &self,
+        device: &str,
+        aliases: Vec<String>,
+    ) -> anyhow::Result<Option<Message>> {
+        let device = device.to_owned();
+        self.db
+            .run(move |c| {
+                messages::table
+                    .filter(messages::device_id.eq(device))
+                    .filter(messages::chat_jid.eq_any(aliases))
+                    .filter(messages::id.ne(""))
+                    .filter(messages::media_type.ne("call"))
+                    .order((
+                        messages::timestamp.desc(),
+                        messages::id.desc(),
+                        messages::chat_jid.desc(),
+                    ))
+                    .select(Message::as_select())
+                    .first(c)
+                    .optional()
+            })
+            .await
+    }
+
+    /// GOWA `DeleteChatByDevice` (v10.5.0): after WhatsApp accepted a chat
+    /// deletion, drop the local history it covered. Only messages up to
+    /// `through` (message time) and stored by `stored_before` go, so a message
+    /// that arrived meanwhile survives; call log rows stay. Reactions and
+    /// edits of removed messages follow, and the chat row goes once no message
+    /// is left.
+    pub async fn delete_chat_history(
+        &self,
+        device: &str,
+        aliases: Vec<String>,
+        through: i64,
+        stored_before: i64,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !device.is_empty() && !aliases.is_empty() && aliases.iter().all(|c| !c.is_empty()),
+            "device, chat and deletion timestamp are required"
+        );
+        let device = device.to_owned();
+        self.db
+            .run(move |c| {
+                c.transaction(|c| {
+                    diesel::delete(
+                        messages::table
+                            .filter(messages::device_id.eq(&device))
+                            .filter(messages::chat_jid.eq_any(&aliases))
+                            .filter(messages::timestamp.le(through))
+                            .filter(messages::created_at.le(stored_before))
+                            .filter(messages::media_type.ne("call")),
+                    )
+                    .execute(c)?;
+                    let remaining = || {
+                        messages::table
+                            .filter(messages::device_id.eq(&device))
+                            .filter(messages::chat_jid.eq_any(&aliases))
+                            .select(messages::id)
+                    };
+                    diesel::delete(
+                        message_reactions::table
+                            .filter(message_reactions::device_id.eq(&device))
+                            .filter(message_reactions::chat_jid.eq_any(&aliases))
+                            .filter(message_reactions::updated_at.le(stored_before))
+                            .filter(diesel::dsl::not(
+                                message_reactions::message_id.eq_any(remaining()),
+                            )),
+                    )
+                    .execute(c)?;
+                    diesel::delete(
+                        message_edits::table
+                            .filter(message_edits::device_id.eq(&device))
+                            .filter(message_edits::chat_jid.eq_any(&aliases))
+                            .filter(message_edits::created_at.le(stored_before))
+                            .filter(diesel::dsl::not(
+                                message_edits::original_message_id.eq_any(remaining()),
+                            )),
+                    )
+                    .execute(c)?;
+                    let live = messages::table
+                        .filter(messages::device_id.eq(&device))
+                        .filter(messages::chat_jid.eq(chats::jid))
+                        .filter(messages::media_type.ne("call"));
+                    diesel::delete(
+                        chats::table
+                            .filter(chats::device_id.eq(&device))
+                            .filter(chats::jid.eq_any(&aliases))
+                            .filter(chats::updated_at.le(stored_before))
+                            .filter(diesel::dsl::not(diesel::dsl::exists(live))),
+                    )
+                    .execute(c)
+                })
+            })
+            .await?;
+        Ok(())
     }
 
     /// Delete a chat with its messages, reactions and edits.

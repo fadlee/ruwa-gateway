@@ -362,3 +362,96 @@ async fn deletes_cascade() {
     assert!(s.get_chat(DEV, CHAT).await.unwrap().is_none());
     assert!(s.get_message(DEV, "3").await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn newest_message_spans_aliases_and_skips_calls() {
+    const LID: &str = "999@lid";
+    let s = store();
+    s.store_message(msg("a", 100, "pn")).await.unwrap();
+    let mut lid = msg("b", 200, "lid");
+    lid.chat_jid = LID.into();
+    s.store_message(lid).await.unwrap();
+    let mut call = msg("c", 300, "");
+    call.media_type = "call".into();
+    s.store_message(call).await.unwrap();
+    let both = vec![CHAT.to_owned(), LID.to_owned()];
+    let newest = s.newest_message(DEV, both).await.unwrap().unwrap();
+    assert_eq!((newest.id.as_str(), newest.timestamp), ("b", 200));
+    let pn = s
+        .newest_message(DEV, vec![CHAT.into()])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pn.id, "a");
+    assert!(
+        s.newest_message(DEV, vec!["x".into()])
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn delete_chat_history_keeps_later_messages_and_calls() {
+    // GOWA v10.5.0 `DeleteChatByDevice`.
+    let s = store();
+    s.store_chat(chat(CHAT, "Bob", 300)).await.unwrap();
+    for (id, ts) in [("1", 100), ("2", 200), ("3", 300)] {
+        s.store_message(msg(id, ts, "x")).await.unwrap();
+    }
+    let mut call = msg("call", 150, "");
+    call.media_type = "call".into();
+    s.store_message(call).await.unwrap();
+    for id in ["1", "3"] {
+        s.store_reaction(Reaction {
+            message_id: id.into(),
+            chat_jid: CHAT.into(),
+            device_id: DEV.into(),
+            reactor_jid: "x".into(),
+            emoji: "👍".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    }
+    let now = crate::device::now();
+    // Deletion covered messages up to 200: "3" arrived after the anchor.
+    s.delete_chat_history(DEV, vec![CHAT.into()], 200, now)
+        .await
+        .unwrap();
+    for (id, kept) in [("1", false), ("2", false), ("3", true), ("call", true)] {
+        assert_eq!(
+            s.get_message(DEV, id).await.unwrap().is_some(),
+            kept,
+            "{id}"
+        );
+    }
+    let listed = s
+        .list_messages(MessageFilter {
+            device_id: DEV.into(),
+            chat_jid: CHAT.into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let three = listed.iter().find(|m| m.message.id == "3").unwrap();
+    assert_eq!(three.reactions.len(), 1);
+    // A message is left, so the chat stays.
+    assert!(s.get_chat(DEV, CHAT).await.unwrap().is_some());
+
+    // Covering everything removes the chat; the call log row survives.
+    s.delete_chat_history(DEV, vec![CHAT.into()], 300, now)
+        .await
+        .unwrap();
+    assert!(s.get_message(DEV, "3").await.unwrap().is_none());
+    assert!(s.get_message(DEV, "call").await.unwrap().is_some());
+    assert!(s.get_chat(DEV, CHAT).await.unwrap().is_none());
+
+    // Messages stored after the deletion started are kept.
+    s.store_message(msg("4", 50, "late")).await.unwrap();
+    s.delete_chat_history(DEV, vec![CHAT.into()], 300, now - 10)
+        .await
+        .unwrap();
+    assert!(s.get_message(DEV, "4").await.unwrap().is_some());
+    assert!(s.delete_chat_history(DEV, vec![], 1, 1).await.is_err());
+}

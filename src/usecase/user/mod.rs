@@ -307,6 +307,44 @@ pub async fn change_push_name(device: &DeviceInstance, req: PushNameRequest) -> 
 }
 
 #[derive(Debug, Default, Deserialize)]
+pub struct AboutRequest {
+    #[serde(default)]
+    pub about: String,
+}
+
+/// `POST /user/about` (GOWA v10.5.0 `ChangeAbout`): the profile About text,
+/// trimmed, 1–139 characters; validated before the login check.
+pub async fn change_about(device: &DeviceInstance, req: AboutRequest) -> ApiResult<()> {
+    let about = req.about.trim();
+    let mut errors = std::collections::BTreeMap::new();
+    let len = about.chars().count();
+    if len == 0 {
+        errors.insert("about", "cannot be blank".to_owned());
+    } else if len > 139 {
+        errors.insert("about", "the length must be between 1 and 139".to_owned());
+    }
+    crate::usecase::chat::ozzo(errors)?;
+    let client = must_login(device)?;
+    client
+        .profile()
+        .set_status_text(about)
+        .await
+        .map_err(ApiError::internal)
+}
+
+/// `DELETE /user/avatar` (GOWA v10.6.0 `RemoveAvatar`): remove this
+/// account's profile photo.
+pub async fn remove_avatar(device: &DeviceInstance) -> ApiResult<()> {
+    let client = must_login(device)?;
+    client
+        .profile()
+        .remove_profile_picture()
+        .await
+        .map(|_| ())
+        .map_err(ApiError::internal)
+}
+
+#[derive(Debug, Default, Deserialize)]
 pub struct SubscribeRequest {
     #[serde(default)]
     pub phone: String,

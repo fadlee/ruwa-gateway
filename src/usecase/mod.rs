@@ -4,6 +4,7 @@
 pub mod app;
 pub mod call;
 pub mod chat;
+pub mod chat_manage;
 pub mod device;
 pub mod group;
 pub mod message;

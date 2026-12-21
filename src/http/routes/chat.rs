@@ -19,7 +19,10 @@ use serde::de::DeserializeOwned;
 use crate::{
     error::{ApiError, ApiResult},
     http::{AppState, device_scope::Device, pagination, response},
-    usecase::chat::{self, ChatMessagesRequest, ListChatsRequest},
+    usecase::{
+        chat::{self, ChatMessagesRequest, ListChatsRequest},
+        chat_manage,
+    },
 };
 
 pub fn router() -> Router<AppState> {
@@ -31,6 +34,8 @@ pub fn router() -> Router<AppState> {
         .route("/chat/{chat_jid}/archive", post(archive))
         .route("/chat/{chat_jid}/read", post(mark_read))
         .route("/chat/{chat_jid}/history", post(history))
+        .route("/chat/{chat_jid}/mute", post(mute))
+        .route("/chat/{chat_jid}/delete", post(delete))
 }
 
 fn bad_request(message: impl Into<String>) -> ApiError {
@@ -140,6 +145,64 @@ async fn archive(
     let req = bind(&headers, &body)?;
     let res = chat::archive(&device, &jid, req).await?;
     Ok(response::success(res.message.clone(), res))
+}
+
+/// GOWA `MuteChat`: JSON only; an omitted `duration_seconds` is 0, an
+/// explicit `null` is refused.
+async fn mute(
+    Extension(Device(device)): Extension<Device>,
+    path: Result<Path<String>, PathRejection>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Response> {
+    let jid = chat_jid(path)?;
+    let content_type = headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let mime = content_type.split(';').next().unwrap_or_default().trim();
+    if !mime.eq_ignore_ascii_case("application/json") {
+        return Err(bad_request("Content-Type must be application/json"));
+    }
+    #[derive(serde::Deserialize)]
+    struct MuteBody {
+        #[serde(default)]
+        muted: Option<bool>,
+        #[serde(default = "zero")]
+        duration_seconds: Option<i64>,
+    }
+    fn zero() -> Option<i64> {
+        Some(0)
+    }
+    let body: MuteBody =
+        serde_json::from_slice(&body).map_err(|_| bad_request("Invalid request body"))?;
+    let Some(duration_seconds) = body.duration_seconds else {
+        return Err(bad_request(
+            "duration_seconds cannot be null; omit it or send 0 to mute always",
+        ));
+    };
+    let req = chat_manage::MuteRequest {
+        muted: body.muted,
+        duration_seconds,
+    };
+    let res = chat_manage::mute(&device, &jid, req).await?;
+    Ok(response::success(res.message.clone(), res))
+}
+
+/// GOWA `DeleteChat`: no body.
+async fn delete(
+    Extension(Device(device)): Extension<Device>,
+    path: Result<Path<String>, PathRejection>,
+) -> ApiResult<Response> {
+    let jid = path.map(|Path(jid)| jid).map_err(|_| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "INVALID_REQUEST",
+            "Invalid chat_jid",
+        )
+    })?;
+    chat_manage::delete(&device, &jid).await?;
+    Ok(response::success("Chat deleted", serde_json::Value::Null))
 }
 
 async fn mark_read(

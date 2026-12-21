@@ -748,6 +748,39 @@ async fn presence_subscribe_validates_then_needs_login() {
 }
 
 #[tokio::test]
+async fn user_about_validates_then_needs_login() {
+    // GOWA v10.5.0 `ChangeAbout`: trimmed, 1–139 characters, then login.
+    let h = harness().await;
+    for body in [r#"{}"#, r#"{"about":"   "}"#] {
+        let (status, res) = call(&h.app, post_json("/user/about", body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(res["code"], "VALIDATION_ERROR");
+        assert_eq!(res["message"], "about: cannot be blank.");
+    }
+    let long = format!(r#"{{"about":"{}"}}"#, "é".repeat(140));
+    let (status, res) = call(&h.app, post_json("/user/about", &long)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        res["message"],
+        "about: the length must be between 1 and 139."
+    );
+    let ok = format!(r#"{{"about":" {} "}}"#, "é".repeat(139));
+    let (status, res) = call(&h.app, post_json("/user/about", &ok)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(res["code"], "DEVICE_NOT_READY");
+}
+
+#[tokio::test]
+async fn remove_avatar_needs_login() {
+    // GOWA v10.6.0 `DELETE /user/avatar`, no body.
+    let h = harness().await;
+    let req = Request::delete("/user/avatar").body(Body::empty()).unwrap();
+    let (status, body) = call(&h.app, req).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+}
+
+#[tokio::test]
 async fn avatar_endpoints_validate_then_need_login() {
     let h = harness().await;
     let (status, body) = call(&h.app, get("/user/avatar")).await;
@@ -2463,4 +2496,68 @@ async fn basic_auth_runs_before_the_origin_guard() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn chat_mute_checks_json_then_validates_then_needs_login() {
+    // GOWA v10.7.0 `POST /chat/{chat_jid}/mute`.
+    let h = harness().await;
+    let uri = "/chat/628123456789@s.whatsapp.net/mute";
+    let form = Request::post(uri)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("muted=true"))
+        .unwrap();
+    let (status, body) = call(&h.app, form).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "BAD_REQUEST");
+    assert_eq!(body["message"], "Content-Type must be application/json");
+    for (payload, message) in [
+        ("{not json", "Invalid request body"),
+        (
+            r#"{"muted":true,"duration_seconds":null}"#,
+            "duration_seconds cannot be null; omit it or send 0 to mute always",
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(uri, payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+        assert_eq!(body["code"], "BAD_REQUEST");
+        assert_eq!(body["message"], message);
+    }
+    for (payload, message) in [
+        ("{}", "muted: is required."),
+        (
+            r#"{"muted":true,"duration_seconds":60}"#,
+            "duration_seconds must be one of: 28800 (8h), 604800 (1 week), 0 (always)",
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(uri, payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+        assert_eq!(body["code"], "VALIDATION_ERROR");
+        assert_eq!(body["message"], message);
+    }
+    let (status, body) = call(&h.app, post_json(uri, r#"{"muted":true}"#)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+}
+
+#[tokio::test]
+async fn chat_delete_validates_then_needs_login() {
+    // GOWA v10.5.0 `POST /chat/{chat_jid}/delete`, no body.
+    let h = harness().await;
+    let post = |uri: &str| Request::post(uri).body(Body::empty()).unwrap();
+    let (status, body) = call(&h.app, post("/chat/status@broadcast/delete")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "VALIDATION_ERROR");
+    assert_eq!(body["message"], "chat_jid: must be in a valid format.");
+    // GOWA `SanitizePhone`: a bare number gets `@s.whatsapp.net`.
+    for jid in [
+        "628123456789",
+        "628123456789@s.whatsapp.net",
+        "123@lid",
+        "120363000000000001@g.us",
+    ] {
+        let (status, body) = call(&h.app, post(&format!("/chat/{jid}/delete"))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{jid}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY");
+    }
 }

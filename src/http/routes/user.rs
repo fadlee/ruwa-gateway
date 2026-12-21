@@ -36,7 +36,11 @@ pub fn router() -> Router<AppState> {
         .route("/user/unblock", post(unblock))
         .route("/user/pushname", post(push_name))
         .route("/user/presence/subscribe", post(subscribe))
-        .route("/user/avatar", get(avatar).post(change_avatar))
+        .route(
+            "/user/avatar",
+            get(avatar).post(change_avatar).delete(remove_avatar),
+        )
+        .route("/user/about", post(change_about))
 }
 
 #[derive(Deserialize)]
@@ -160,6 +164,25 @@ async fn avatar(
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct AvatarForm {}
+
+async fn remove_avatar(Extension(Device(device)): Extension<Device>) -> ApiResult<Response> {
+    user::remove_avatar(&device).await?;
+    Ok(response::success(
+        "Success remove avatar",
+        serde_json::Value::Null,
+    ))
+}
+
+async fn change_about(
+    Extension(Device(device)): Extension<Device>,
+    Body(req): Body<user::AboutRequest>,
+) -> ApiResult<Response> {
+    user::change_about(&device, req).await?;
+    Ok(response::success(
+        "Profile About updated",
+        serde_json::Value::Null,
+    ))
+}
 
 async fn change_avatar(
     Extension(Device(device)): Extension<Device>,

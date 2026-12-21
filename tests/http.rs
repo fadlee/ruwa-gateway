@@ -2621,3 +2621,89 @@ async fn my_groups_participants_must_be_a_boolean() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["code"], "DEVICE_NOT_READY");
 }
+
+#[tokio::test]
+async fn newsletter_create_and_mute_validate_then_need_login() {
+    // GOWA v10.6.0 `POST /newsletter/create`, `/newsletter/mute`, `/newsletter/unmute`.
+    let h = harness().await;
+    for (uri, payload, message) in [
+        (
+            "/newsletter/create",
+            r#"{"name":"  "}"#,
+            "name: cannot be blank.",
+        ),
+        (
+            "/newsletter/create",
+            "{bad",
+            "Invalid newsletter request body",
+        ),
+        ("/newsletter/mute", "{}", "newsletter_id: cannot be blank."),
+        (
+            "/newsletter/unmute",
+            r#"{"newsletter_id":"123@g.us"}"#,
+            "newsletter_id: must end with @newsletter.",
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(uri, payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {payload}");
+        assert_eq!(body["code"], "VALIDATION_ERROR");
+        assert_eq!(body["message"], message);
+    }
+    for (uri, payload) in [
+        (
+            "/newsletter/create",
+            r#"{"name":"Kabar","description":"x"}"#,
+        ),
+        ("/newsletter/mute", r#"{"newsletter_id":"123@newsletter"}"#),
+        (
+            "/newsletter/unmute",
+            r#"{"newsletter_id":"123@newsletter"}"#,
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(uri, payload)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{uri}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY");
+    }
+}
+
+#[tokio::test]
+async fn link_preview_and_status_styling_validate_then_need_login() {
+    // GOWA v10.6.0 custom link previews and text status styling.
+    let h = harness().await;
+    for (uri, payload, message) in [
+        (
+            "/send/link",
+            r#"{"phone":"628123456789","link":"https://example.com","caption":"c","preview_thumbnail_url":"file:///etc/passwd"}"#,
+            "preview_thumbnail_url: must be a valid URL.",
+        ),
+        (
+            "/send/message",
+            r##"{"phone":"628123456789","message":"hi","background_color":"#000000"}"##,
+            "text styling requires phone status@broadcast",
+        ),
+        (
+            "/send/message",
+            r##"{"phone":"status@broadcast","message":"hi","text_color":"red"}"##,
+            "status colors must use #RRGGBB",
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(uri, payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+        assert_eq!(body["code"], "VALIDATION_ERROR");
+        assert_eq!(body["message"], message);
+    }
+    for (uri, payload) in [
+        (
+            "/send/link",
+            r#"{"phone":"628123456789","link":"https://example.com","caption":"c","preview_title":"Makan siang"}"#,
+        ),
+        (
+            "/send/message",
+            r##"{"phone":"status@broadcast","message":"hi","background_color":"#1E6E4F","font":"SYSTEM_BOLD"}"##,
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(uri, payload)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{payload}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY");
+    }
+}

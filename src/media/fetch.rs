@@ -203,6 +203,11 @@ fn decode_entities(s: &str) -> String {
         .replace("&gt;", ">")
 }
 
+/// A custom link-preview image (GOWA `preview_thumbnail_url`).
+pub async fn preview_image(url: &str) -> anyhow::Result<Vec<u8>> {
+    Ok(get(url, MAX_PREVIEW_IMAGE).await?.2)
+}
+
 /// Fetch a page's preview and a JPEG thumbnail of its image. Failures to
 /// fetch the image are not errors; failures to fetch the page are (GOWA
 /// `GetMetaDataFromURL`).

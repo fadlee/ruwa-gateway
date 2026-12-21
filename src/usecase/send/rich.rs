@@ -1,5 +1,7 @@
 //! Structured sends: contact, location, and link preview.
 
+use std::collections::BTreeMap;
+
 use serde::Deserialize;
 
 use super::{
@@ -11,6 +13,7 @@ use crate::{
     device::DeviceInstance,
     error::{ApiError, ApiResult},
     media::fetch,
+    usecase::chat::ozzo,
     wa::{jid, proto, sdk},
 };
 
@@ -42,6 +45,22 @@ pub struct LinkRequest {
     pub is_forwarded: bool,
     pub caption: String,
     pub link: String,
+    /// GOWA v10.6.0 custom preview: any nonempty field replaces the
+    /// metadata fetched from `link`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub preview_title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub preview_description: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub preview_thumbnail_url: String,
+}
+
+impl LinkRequest {
+    fn is_custom_preview(&self) -> bool {
+        !(self.preview_title.is_empty()
+            && self.preview_description.is_empty()
+            && self.preview_thumbnail_url.is_empty())
+    }
 }
 
 pub async fn send_contact(
@@ -148,6 +167,37 @@ pub(crate) async fn link_preview_message(text: &str, link: &str) -> ApiResult<pr
     let (preview, thumbnail) = fetch::link_preview(link)
         .await
         .map_err(|e| ApiError::internal(format!("failed to fetch link preview: {e}")))?;
+    Ok(preview_message(text, link, preview, thumbnail))
+}
+
+/// GOWA `buildLinkPreviewMessage` with a custom preview: the linked page is
+/// never fetched; only the thumbnail URL is.
+async fn custom_preview_message(text: &str, req: &LinkRequest) -> ApiResult<proto::Message> {
+    let thumbnail = if req.preview_thumbnail_url.is_empty() {
+        None
+    } else {
+        let bytes = fetch::preview_image(&req.preview_thumbnail_url)
+            .await
+            .map_err(|_| ApiError::validation("could not download preview thumbnail"))?;
+        Some(
+            crate::media::image::thumbnail_of(&bytes)
+                .ok_or_else(|| ApiError::validation("invalid preview thumbnail"))?,
+        )
+    };
+    let preview = fetch::LinkPreview {
+        title: req.preview_title.clone(),
+        description: req.preview_description.clone(),
+        image_url: None,
+    };
+    Ok(preview_message(text, req.link.trim(), preview, thumbnail))
+}
+
+fn preview_message(
+    text: &str,
+    link: &str,
+    preview: fetch::LinkPreview,
+    thumbnail: Option<Vec<u8>>,
+) -> proto::Message {
     let mut ext = proto::message::ExtendedTextMessage::default();
     ext.text = Some(text.to_owned());
     ext.title = Some(preview.title);
@@ -157,7 +207,36 @@ pub(crate) async fn link_preview_message(text: &str, link: &str) -> ApiResult<pr
     ext.jpeg_thumbnail = thumbnail;
     let mut message = proto::Message::default();
     message.extended_text_message = sdk::protobuf::MessageField::some(ext);
-    Ok(message)
+    message
+}
+
+/// GOWA `ValidateSendLink` (ozzo, every field at once).
+fn validate_link(req: &LinkRequest) -> ApiResult<()> {
+    let mut errors = BTreeMap::new();
+    for (field, value) in [
+        ("caption", &req.caption),
+        ("link", &req.link),
+        ("phone", &req.phone),
+    ] {
+        if value.trim().is_empty() {
+            errors.insert(field, "cannot be blank".to_owned());
+        }
+    }
+    if !errors.contains_key("link") && !is_http_url(req.link.trim()) {
+        errors.insert("link", "must be a valid URL".to_owned());
+    }
+    for (field, value, max) in [
+        ("preview_title", &req.preview_title, 512),
+        ("preview_description", &req.preview_description, 2048),
+    ] {
+        if value.chars().count() > max {
+            errors.insert(field, format!("the length must be no more than {max}"));
+        }
+    }
+    if !req.preview_thumbnail_url.is_empty() && !is_http_url(&req.preview_thumbnail_url) {
+        errors.insert("preview_thumbnail_url", "must be a valid URL".to_owned());
+    }
+    ozzo(errors)
 }
 
 pub async fn send_link(
@@ -166,14 +245,7 @@ pub async fn send_link(
     settings: SendSettings,
 ) -> ApiResult<SendResponse> {
     req.phone = jid::sanitize_phone(&req.phone);
-    required(&[
-        ("caption", &req.caption),
-        ("link", &req.link),
-        ("phone", &req.phone),
-    ])?;
-    if !is_http_url(req.link.trim()) {
-        return Err(ApiError::validation("link: must be a valid URL."));
-    }
+    validate_link(&req)?;
     validate_phone_number(&req.phone)?;
     validate_duration(req.duration)?;
 
@@ -185,7 +257,11 @@ pub async fn send_link(
     } else {
         format!("{caption}\n{link}")
     };
-    let mut message = link_preview_message(&text, &link).await?;
+    let mut message = if req.is_custom_preview() {
+        custom_preview_message(&text, &req).await?
+    } else {
+        link_preview_message(&text, &link).await?
+    };
     let ci = base_context(req.is_forwarded, req.duration);
     if ci != proto::ContextInfo::default()
         && let Some(ext) = message.extended_text_message.as_option_mut()
@@ -208,6 +284,31 @@ pub async fn send_link(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_validation_matches_gowa() {
+        let base = || LinkRequest {
+            phone: "628123".into(),
+            caption: "c".into(),
+            link: "https://example.com".into(),
+            ..Default::default()
+        };
+        assert!(validate_link(&base()).is_ok());
+        let mut req = base();
+        req.link = "ftp://example.com".into();
+        req.preview_title = "x".repeat(513);
+        req.preview_thumbnail_url = "javascript:alert(1)".into();
+        assert_eq!(
+            validate_link(&req).unwrap_err().message,
+            "link: must be a valid URL; preview_thumbnail_url: must be a valid URL; \
+             preview_title: the length must be no more than 512."
+        );
+        let mut req = base();
+        req.preview_description = "é".repeat(2048);
+        assert!(validate_link(&req).is_ok());
+        assert!(req.is_custom_preview());
+        assert!(!base().is_custom_preview());
+    }
 
     #[test]
     fn coordinates() {

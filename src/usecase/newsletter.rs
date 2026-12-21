@@ -67,6 +67,42 @@ pub async fn unfollow(device: &DeviceInstance, req: IdRequest) -> ApiResult<()> 
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
+pub struct CreateRequest {
+    pub name: String,
+    pub description: String,
+}
+
+/// `POST /newsletter/create` (GOWA v10.6.0): a channel owned by this account.
+pub async fn create(device: &DeviceInstance, req: CreateRequest) -> ApiResult<Value> {
+    let (name, description) = (req.name.trim(), req.description.trim());
+    let mut errors = BTreeMap::new();
+    if name.is_empty() {
+        errors.insert("name", "cannot be blank".to_owned());
+    }
+    super::chat::ozzo(errors)?;
+    let client = must_login(device)?;
+    let metadata = client
+        .newsletter()
+        .create(name, (!description.is_empty()).then_some(description))
+        .await
+        .map_err(failed)?;
+    Ok(newsletter_value(&metadata))
+}
+
+/// `POST /newsletter/mute` / `unmute` (GOWA v10.6.0): the channel's own
+/// updates, the "Mute" a follower toggles.
+pub async fn set_mute(device: &DeviceInstance, req: IdRequest, mute: bool) -> ApiResult<()> {
+    super::chat::ozzo(id_errors(&req.newsletter_id, true))?;
+    let (client, jid) = target(device, &req.newsletter_id)?;
+    client
+        .newsletter()
+        .set_admin_mute(&jid, mute)
+        .await
+        .map_err(failed)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct InfoQuery {
     pub newsletter_id: String,
     pub invite: String,

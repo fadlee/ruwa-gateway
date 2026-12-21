@@ -9,7 +9,7 @@ use axum::{
 
 use super::message::public_static_path;
 use crate::{
-    error::ApiResult,
+    error::{ApiError, ApiResult},
     http::{AppState, device_scope::Device, extract::Body, forwarded::PublicOrigin, response},
     usecase::newsletter::{self, IdRequest, InfoQuery, MessagesQuery},
 };
@@ -18,6 +18,9 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/newsletter/follow", post(follow))
         .route("/newsletter/unfollow", post(unfollow))
+        .route("/newsletter/create", post(create))
+        .route("/newsletter/mute", post(mute))
+        .route("/newsletter/unmute", post(unmute))
         .route("/newsletter/info", get(info))
         .route("/newsletter/messages", get(messages))
         .route(
@@ -25,6 +28,42 @@ pub fn router() -> Router<AppState> {
             get(live_list).post(live_subscribe).delete(live_unsubscribe),
         )
         .route("/newsletter/messages/{server_id}/download", get(download))
+}
+
+/// GOWA reports an unreadable body as a validation error here.
+fn bound<T>(body: Result<Body<T>, ApiError>) -> ApiResult<T> {
+    body.map(|Body(req)| req)
+        .map_err(|_| ApiError::validation("Invalid newsletter request body"))
+}
+
+async fn create(
+    Extension(Device(device)): Extension<Device>,
+    body: Result<Body<newsletter::CreateRequest>, ApiError>,
+) -> ApiResult<Response> {
+    let res = newsletter::create(&device, bound(body)?).await?;
+    Ok(response::success("Success create newsletter", res))
+}
+
+async fn mute(
+    Extension(Device(device)): Extension<Device>,
+    body: Result<Body<IdRequest>, ApiError>,
+) -> ApiResult<Response> {
+    newsletter::set_mute(&device, bound(body)?, true).await?;
+    Ok(response::success(
+        "Success mute newsletter",
+        serde_json::Value::Null,
+    ))
+}
+
+async fn unmute(
+    Extension(Device(device)): Extension<Device>,
+    body: Result<Body<IdRequest>, ApiError>,
+) -> ApiResult<Response> {
+    newsletter::set_mute(&device, bound(body)?, false).await?;
+    Ok(response::success(
+        "Success unmute newsletter",
+        serde_json::Value::Null,
+    ))
 }
 
 async fn follow(

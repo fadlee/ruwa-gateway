@@ -55,6 +55,61 @@ pub struct MessageRequest {
     pub duration: Option<i64>,
     pub mentions: Vec<String>,
     pub allow_reshare: bool,
+    /// GOWA v10.6.0 text status styling (`status@broadcast` only): `#RRGGBB`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub background_color: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub text_color: String,
+    /// A `FontType` name, case-insensitive (`SYSTEM`, `FB_SCRIPT`, ...).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub font: String,
+}
+
+/// GOWA `statusColor`: an opaque ARGB from a validated `#RRGGBB`.
+fn status_color(color: &str) -> Option<u32> {
+    let rgb = u32::from_str_radix(color.strip_prefix('#')?, 16).ok()?;
+    Some(0xff00_0000 | rgb)
+}
+
+fn is_status_color(color: &str) -> bool {
+    color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// waE2E `ExtendedTextMessage_FontType_value`.
+fn status_font(name: &str) -> Option<proto::message::extended_text_message::FontType> {
+    use proto::message::extended_text_message::FontType as F;
+    Some(match name.to_ascii_uppercase().as_str() {
+        "SYSTEM" => F::SYSTEM,
+        "SYSTEM_TEXT" => F::SYSTEM_TEXT,
+        "FB_SCRIPT" => F::FB_SCRIPT,
+        "SYSTEM_BOLD" => F::SYSTEM_BOLD,
+        "MORNINGBREEZE_REGULAR" => F::MORNINGBREEZE_REGULAR,
+        "CALISTOGA_REGULAR" => F::CALISTOGA_REGULAR,
+        "EXO2_EXTRABOLD" => F::EXO2_EXTRABOLD,
+        "COURIERPRIME_BOLD" => F::COURIERPRIME_BOLD,
+        _ => return None,
+    })
+}
+
+/// GOWA `ValidateSendMessage` styling rules.
+fn validate_styling(req: &MessageRequest) -> ApiResult<()> {
+    if req.background_color.is_empty() && req.text_color.is_empty() && req.font.is_empty() {
+        return Ok(());
+    }
+    if req.phone.trim() != "status@broadcast" {
+        return Err(ApiError::validation(
+            "text styling requires phone status@broadcast",
+        ));
+    }
+    for color in [&req.background_color, &req.text_color] {
+        if !color.is_empty() && !is_status_color(color) {
+            return Err(ApiError::validation("status colors must use #RRGGBB"));
+        }
+    }
+    if !req.font.is_empty() && status_font(&req.font).is_none() {
+        return Err(ApiError::validation("unknown status font"));
+    }
+    Ok(())
 }
 
 /// GOWA `domains/send.GenericResponse`.
@@ -140,6 +195,7 @@ pub fn validate_message(req: &MessageRequest) -> ApiResult<()> {
     validate_phone_number(&req.phone)?;
     validate_duration(req.duration)?;
     validate_allow_reshare(req.allow_reshare, &req.phone)?;
+    validate_styling(req)?;
     validate_mentions(&req.mentions)
 }
 
@@ -414,7 +470,12 @@ pub async fn send_text(
     merge_reply(device, &mut ci, req.reply_message_id.as_deref(), &recipient).await;
     // TODO(Fase 4): status reshare flag for `allow_reshare` on status@broadcast.
 
-    let message = msgx::extended_text(req.message.clone(), ci);
+    let mut message = msgx::extended_text(req.message.clone(), ci);
+    if let Some(ext) = message.extended_text_message.as_option_mut() {
+        ext.background_argb = status_color(&req.background_color);
+        ext.text_argb = status_color(&req.text_color);
+        ext.font = status_font(&req.font);
+    }
     let message_id = deliver(device, &client, &recipient, message, &req.message).await?;
     Ok(SendResponse {
         status: format!(
@@ -630,6 +691,27 @@ mod tests {
         assert!(validate_message(&r).is_err());
         r.phone = "status@broadcast".into();
         assert!(validate_message(&r).is_ok());
+    }
+
+    #[test]
+    fn status_styling_matches_gowa() {
+        let message = |r: &MessageRequest| validate_message(r).map_err(|e| e.message);
+        let mut r = req("628@s.whatsapp.net", "hi");
+        r.font = "fb_script".into();
+        assert_eq!(
+            message(&r).unwrap_err(),
+            "text styling requires phone status@broadcast"
+        );
+        r.phone = "status@broadcast".into();
+        assert!(message(&r).is_ok());
+        r.background_color = "#12345G".into();
+        assert_eq!(message(&r).unwrap_err(), "status colors must use #RRGGBB");
+        r.background_color = "#1E6E4f".into();
+        r.font = "comic".into();
+        assert_eq!(message(&r).unwrap_err(), "unknown status font");
+        assert_eq!(status_color("#1E6E4f"), Some(0xff1e_6e4f));
+        assert_eq!(status_color(""), None);
+        assert!(status_font("Courierprime_Bold").is_some());
     }
 
     #[test]

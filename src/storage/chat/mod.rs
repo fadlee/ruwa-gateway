@@ -9,11 +9,13 @@ mod chat_ops;
 mod contact_ops;
 mod message_ops;
 mod models;
+mod poll_ops;
 
 pub use models::{
     Chat, ChatFilter, Contact, ContactName, EditOutcome, MAX_LIMIT, Message, MessageEdit,
     MessageFilter, MessageWithReactions, Reaction,
 };
+pub use poll_ops::{PollDefinition, PollOption};
 
 use diesel::{
     prelude::*,

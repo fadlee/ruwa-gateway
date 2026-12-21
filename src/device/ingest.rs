@@ -81,6 +81,36 @@ fn media_columns(m: &mut Message, msg: &proto::Message) {
     }
 }
 
+/// GOWA `messageMetadata` → `UpsertPollDefinition`: keep a poll creation's
+/// catalogue with its author and secret. Not a poll: nothing to do.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn store_poll_definition(
+    store: &ChatStore,
+    key: &str,
+    chat: &str,
+    id: &str,
+    creator: &str,
+    timestamp: i64,
+    msg: &proto::Message,
+    secret: Option<Vec<u8>>,
+) -> anyhow::Result<()> {
+    let Some((poll, version)) = msgx::poll_creation(msg) else {
+        return Ok(());
+    };
+    store
+        .upsert_poll(crate::events::poll_definition(
+            key,
+            chat,
+            id,
+            version,
+            poll,
+            timestamp,
+            creator,
+            secret.or_else(|| msgx::message_secret(msg)),
+        ))
+        .await
+}
+
 /// Store a live message (GOWA `handleMessage` → `CreateReaction` /
 /// `CreateMessage`), including revokes and edits.
 pub async fn store_incoming<R: Resolver>(
@@ -193,7 +223,17 @@ pub async fn store_incoming<R: Resolver>(
         ..Default::default()
     };
     media_columns(&mut row, msg);
-    store.store_message(row).await
+    let chat = row.chat_jid.clone();
+    store.store_message(row).await?;
+    // The creator keys vote decryption: our own PN for our polls, else the
+    // address the poll came from (as WAHA mode, tested on a device).
+    let raw_sender = m.sender.to_non_ad().to_string();
+    let creator = if m.is_from_me {
+        own.map(|j| j.to_non_ad().to_string()).unwrap_or(raw_sender)
+    } else {
+        raw_sender
+    };
+    store_poll_definition(store, key, &chat, &m.id, &creator, m.timestamp, msg, None).await
 }
 
 /// GOWA `revokeMessageByAuthor`: only the author, a group admin, or this
@@ -343,6 +383,11 @@ pub async fn store_sent(
     media_columns(&mut row, msg);
     // Message before chat: losing only the chat bump is invisible.
     store.store_sent_message(row).await?;
+    if let Err(error) =
+        store_poll_definition(store, key, &chat_str, id, own, timestamp, msg, None).await
+    {
+        tracing::warn!(%id, %error, "failed to store sent poll definition");
+    }
     let existing = store.get_chat(key, &chat_str).await?;
     let name = chat_name(existing.as_ref(), &chat, &chat.user, "");
     store
@@ -601,6 +646,24 @@ async fn store_conversation<R: Resolver>(
         media_columns(&mut row, message);
         if row.content.is_empty() && row.media_type.is_empty() {
             continue;
+        }
+        let secret = info.message_secret.clone().filter(|s| !s.is_empty());
+        // Like live polls: the unmapped address the poll came from.
+        let creator = if from_me {
+            sender.to_string()
+        } else {
+            msg_key
+                .participant
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .or(info.participant.as_deref().filter(|p| !p.is_empty()))
+                .and_then(|p| parse_jid(p).ok())
+                .map_or_else(|| conv.id.clone(), |j| j.to_non_ad().to_string())
+        };
+        if let Err(error) =
+            store_poll_definition(store, key, &chat, id, &creator, timestamp, message, secret).await
+        {
+            tracing::warn!(%id, %error, "failed to store synced poll definition");
         }
         latest = latest.max(timestamp);
         batch.push(row);

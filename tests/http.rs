@@ -2162,7 +2162,7 @@ async fn v10_app_info_and_prometheus_metrics() {
     }
     assert_eq!(body["results"]["webhook_headers"], true);
     // Features ruwa does not have yet stay off.
-    for key in ["blast_sends", "labels", "poll_vote", "video_calls"] {
+    for key in ["blast_sends", "labels", "video_calls"] {
         assert_eq!(body["results"][key], false, "{key}");
     }
 
@@ -2701,6 +2701,38 @@ async fn link_preview_and_status_styling_validate_then_need_login() {
             "/send/message",
             r##"{"phone":"status@broadcast","message":"hi","background_color":"#1E6E4F","font":"SYSTEM_BOLD"}"##,
         ),
+    ] {
+        let (status, body) = call(&h.app, post_json(uri, payload)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{payload}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY");
+    }
+}
+
+#[tokio::test]
+async fn poll_vote_validates_then_needs_login() {
+    // GOWA v10.5.0 `POST /message/{message_id}/poll-vote`.
+    let h = harness().await;
+    let uri = "/message/3EB0POLL/poll-vote";
+    for (payload, message) in [
+        ("{}", "options: is required; phone: cannot be blank."),
+        (
+            r#"{"phone":"628123456789","options":null}"#,
+            "options: is required.",
+        ),
+        (
+            r#"{"phone":"628123456789","options":["Pizza",""]}"#,
+            "options: (1: cannot be blank.).",
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(uri, payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+        assert_eq!(body["code"], "VALIDATION_ERROR", "{payload}");
+        assert_eq!(body["message"], message, "{payload}");
+    }
+    // An empty list withdraws the vote: valid, so the device is next.
+    for payload in [
+        r#"{"phone":"628123456789","options":[]}"#,
+        r#"{"phone":"628123456789","options":["Pizza"]}"#,
     ] {
         let (status, body) = call(&h.app, post_json(uri, payload)).await;
         assert_eq!(status, StatusCode::CONFLICT, "{payload}");

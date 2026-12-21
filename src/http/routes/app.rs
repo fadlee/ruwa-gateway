@@ -40,7 +40,7 @@ async fn info(State(state): State<AppState>) -> Response {
             "newsletter_management": true,
             "profile_about": true,
             "group_membership_settings": true,
-            "poll_vote": false,
+            "poll_vote": true,
             "chat_mute": true,
             "delete_chat": true,
             "status_styling": true,

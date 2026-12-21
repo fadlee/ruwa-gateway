@@ -9,6 +9,7 @@ mod device;
 mod group;
 mod message;
 mod misc;
+pub mod poll;
 mod receipt;
 
 pub use device::{
@@ -23,6 +24,7 @@ pub use misc::{
     call_offer_envelope, call_state_envelope, chat_presence_envelope, label_association_envelope,
     label_edit_envelope, newsletter_message_envelope, presence_envelope,
 };
+pub use poll::definition as poll_definition;
 pub use receipt::{receipt_envelope, should_forward_receipt};
 
 use std::{future::Future, sync::Arc};
@@ -30,7 +32,10 @@ use std::{future::Future, sync::Arc};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value};
 
-use crate::wa::{self, Jid, proto};
+use crate::{
+    storage::chat::{PollDefinition, PollOption},
+    wa::{self, Jid, proto},
+};
 
 pub const MESSAGE: &str = "message";
 pub const MESSAGE_REACTION: &str = "message.reaction";
@@ -95,6 +100,58 @@ pub trait Resolver: Send + Sync {
     ) -> impl Future<Output = bool> + Send {
         let _ = (group, user, alt);
         async { false }
+    }
+
+    /// The stored poll with this id under one of `chats`, else the only
+    /// one with this id on the account (GOWA `loadPollDefinition`).
+    fn poll_definition(
+        &self,
+        chats: &[String],
+        poll_id: &str,
+    ) -> impl Future<Output = Option<PollDefinition>> + Send {
+        let _ = (chats, poll_id);
+        async { None }
+    }
+
+    /// Store an edited poll definition (empty `device_id`: this account).
+    fn save_poll_definition(&self, definition: PollDefinition) -> impl Future<Output = ()> + Send {
+        let _ = definition;
+        async {}
+    }
+
+    /// Add an option to a stored poll.
+    fn append_poll_option(
+        &self,
+        chat: &str,
+        poll_id: &str,
+        option: PollOption,
+    ) -> impl Future<Output = ()> + Send {
+        let _ = (chat, poll_id, option);
+        async {}
+    }
+
+    /// Selected option hashes of a vote on `poll`; `None` when it cannot
+    /// be opened.
+    fn decrypt_poll_vote(
+        &self,
+        poll: &PollDefinition,
+        vote: &IncomingMessage,
+        enc_payload: &[u8],
+        enc_iv: &[u8],
+    ) -> impl Future<Output = Option<Vec<Vec<u8>>>> + Send {
+        let _ = (poll, vote, enc_payload, enc_iv);
+        async { None }
+    }
+
+    /// The message inside a poll edit or add-option envelope.
+    fn decrypt_poll_update(
+        &self,
+        poll: &PollDefinition,
+        update: &IncomingMessage,
+        envelope: &proto::message::SecretEncryptedMessage,
+    ) -> impl Future<Output = Option<proto::Message>> + Send {
+        let _ = (poll, update, envelope);
+        async { None }
     }
 }
 

@@ -39,6 +39,7 @@ pub fn router() -> Router<AppState> {
         .route("/message/{message_id}/pin", post(pin))
         .route("/message/{message_id}/unpin", post(unpin))
         .route("/message/{message_id}/forward", post(forward))
+        .route("/message/{message_id}/poll-vote", post(poll_vote))
         .route("/message/{message_id}/download", get(download))
 }
 
@@ -85,6 +86,14 @@ async fn pin(
     Body(req): Body<PinMessageRequest>,
 ) -> ApiResult<Response> {
     Ok(ok(message::pin_message(&device, &id, req).await?))
+}
+
+async fn poll_vote(
+    Extension(Device(device)): Extension<Device>,
+    Path(id): Path<String>,
+    Body(req): Body<message::PollVoteRequest>,
+) -> ApiResult<Response> {
+    Ok(ok(message::poll_vote(&device, &id, req).await?))
 }
 
 async fn unpin(

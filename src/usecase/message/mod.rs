@@ -4,6 +4,7 @@
 
 mod download;
 mod forward;
+mod poll_vote;
 mod update;
 
 pub use download::{DownloadResponse, download};
@@ -11,6 +12,7 @@ pub use forward::{
     ForwardRequest, downloadable_message, forward, is_forwardable, resolve_direct_path,
     validate_scheduled_forward,
 };
+pub use poll_vote::{PollVoteRequest, poll_vote};
 pub use update::{contains_link_token, update};
 
 use std::{collections::BTreeMap, sync::Arc};

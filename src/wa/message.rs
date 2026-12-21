@@ -113,7 +113,51 @@ pub fn storage_text(msg: &wa::Message) -> String {
             live.degrees_longitude.unwrap_or_default(),
         );
     }
+    // GOWA `messageMetadata`: a poll is stored as its question.
+    if let Some((poll, _)) = poll_creation(msg) {
+        return format!("📊 {}", poll.name.as_deref().unwrap_or_default());
+    }
     String::new()
+}
+
+/// GOWA `ExtractPollCreationMessage`: the poll creation in whichever
+/// versioned field WhatsApp used, with that version (`v1`..`v6`).
+pub fn poll_creation(
+    msg: &wa::Message,
+) -> Option<(&wa::message::PollCreationMessage, &'static str)> {
+    let base = unwrap(msg);
+    if let Some(p) = base.poll_creation_message.as_option() {
+        return Some((p, "v1"));
+    }
+    if let Some(p) = base.poll_creation_message_v2.as_option() {
+        return Some((p, "v2"));
+    }
+    if let Some(p) = base.poll_creation_message_v3.as_option() {
+        return Some((p, "v3"));
+    }
+    if let Some(inner) = base
+        .poll_creation_message_v4
+        .as_option()
+        .and_then(|f| f.message.as_option())
+    {
+        return poll_creation(inner).map(|(p, _)| (p, "v4"));
+    }
+    if let Some(p) = base.poll_creation_message_v5.as_option() {
+        return Some((p, "v5"));
+    }
+    base.poll_creation_message_v6.as_option().map(|p| (p, "v6"))
+}
+
+/// `messageContextInfo.messageSecret` of a message or its wrapped base.
+pub fn message_secret(msg: &wa::Message) -> Option<Vec<u8>> {
+    [msg, unwrap(msg)]
+        .into_iter()
+        .find_map(|m| {
+            m.message_context_info
+                .as_option()
+                .and_then(|i| i.message_secret.clone())
+        })
+        .filter(|s| !s.is_empty())
 }
 
 /// GOWA `FormatContactSummary`.

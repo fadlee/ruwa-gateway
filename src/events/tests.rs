@@ -949,3 +949,270 @@ async fn api_sent_message_payload() {
     assert_eq!(actual["payload"]["chat_id"], "628987654321@s.whatsapp.net");
     assert_eq!(actual["payload"]["body"], "sent from the API");
 }
+
+mod polls {
+    //! `### Poll Messages` in `webhook-payload.md`.
+
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::storage::chat::{PollDefinition, PollOption};
+
+    const GROUP: &str = "120363402106@g.us";
+    const VOTER: &str = "628123456789@s.whatsapp.net";
+
+    #[derive(Default)]
+    struct PollResolver {
+        polls: Mutex<Vec<PollDefinition>>,
+        /// Hashes a vote opens to; `None`: decryption fails.
+        vote: Option<Vec<Vec<u8>>>,
+        update: Option<proto::Message>,
+    }
+
+    impl Resolver for PollResolver {
+        async fn pn_for_lid(&self, _: &Jid) -> Option<Jid> {
+            None
+        }
+        async fn display_name(&self, _: &Jid, _: bool, _: &str) -> String {
+            String::new()
+        }
+        fn auto_download(&self) -> bool {
+            false
+        }
+        async fn save_media<'a>(&'a self, _: MediaRef<'a>) -> anyhow::Result<String> {
+            anyhow::bail!("disabled")
+        }
+        async fn poll_definition(&self, chats: &[String], id: &str) -> Option<PollDefinition> {
+            let polls = self.polls.lock().unwrap();
+            polls
+                .iter()
+                .find(|p| p.poll_message_id == id && chats.contains(&p.chat_jid))
+                .or_else(|| polls.iter().find(|p| p.poll_message_id == id))
+                .cloned()
+        }
+        async fn save_poll_definition(&self, definition: PollDefinition) {
+            let mut polls = self.polls.lock().unwrap();
+            polls.retain(|p| p.poll_message_id != definition.poll_message_id);
+            polls.push(definition);
+        }
+        async fn append_poll_option(&self, chat: &str, id: &str, option: PollOption) {
+            let mut polls = self.polls.lock().unwrap();
+            if let Some(p) = polls
+                .iter_mut()
+                .find(|p| p.poll_message_id == id && p.chat_jid == chat)
+                && !p.options.iter().any(|o| o.hash == option.hash)
+            {
+                p.options.push(option);
+            }
+        }
+        async fn decrypt_poll_vote(
+            &self,
+            _: &PollDefinition,
+            _: &IncomingMessage,
+            _: &[u8],
+            _: &[u8],
+        ) -> Option<Vec<Vec<u8>>> {
+            self.vote.clone()
+        }
+        async fn decrypt_poll_update(
+            &self,
+            _: &PollDefinition,
+            _: &IncomingMessage,
+            _: &proto::message::SecretEncryptedMessage,
+        ) -> Option<proto::Message> {
+            self.update.clone()
+        }
+    }
+
+    fn creation(question: &str, options: &[&str]) -> proto::message::PollCreationMessage {
+        let mut poll = proto::message::PollCreationMessage::default();
+        poll.name = Some(question.into());
+        poll.selectable_options_count = Some(1);
+        poll.options = options
+            .iter()
+            .map(|name| {
+                let mut o = proto::message::poll_creation_message::Option::default();
+                o.option_name = Some((*name).into());
+                o
+            })
+            .collect();
+        poll
+    }
+
+    fn lunch() -> PollDefinition {
+        crate::events::poll_definition(
+            "dev",
+            GROUP,
+            "POLL-1",
+            "v3",
+            &creation("Lunch?", &["Pizza", "Sushi"]),
+            1,
+            VOTER,
+            Some(vec![1; 32]),
+        )
+    }
+
+    fn key(id: &str) -> proto::MessageKey {
+        let mut k = proto::MessageKey::default();
+        k.id = Some(id.into());
+        k.remote_jid = Some(GROUP.into());
+        k
+    }
+
+    fn vote_message() -> proto::Message {
+        let mut enc = proto::message::PollEncValue::default();
+        enc.enc_payload = Some(vec![1]);
+        enc.enc_iv = Some(vec![2; 12]);
+        let mut update = proto::message::PollUpdateMessage::default();
+        update.poll_creation_message_key = MessageField::some(key("POLL-1"));
+        update.vote = MessageField::some(enc);
+        field(|m, v| m.poll_update_message = MessageField::some(v), update)
+    }
+
+    fn hash(name: &str) -> Vec<u8> {
+        crate::wa::sdk::wacore::poll::compute_option_hash(name).to_vec()
+    }
+
+    async fn payload(r: &PollResolver, id: &str, message: proto::Message) -> Value {
+        let m = incoming(id, GROUP, VOTER, "", "2026-12-18T09:00:00Z", message);
+        let (event, p) = message_payload(r, &m).await;
+        assert_eq!(event, MESSAGE);
+        Value::Object(p)
+    }
+
+    fn assert_poll(actual: &Value, expected: &Value) {
+        assert_eq!(actual["body"], expected["body"]);
+        assert_eq!(actual["poll"], expected["poll"]);
+    }
+
+    #[tokio::test]
+    async fn creation_matches_doc() {
+        let doc = doc_example_n("Poll Messages", 0);
+        let mut poll = creation("Lunch?", &["Pizza", "Sushi"]);
+        poll.selectable_options_count = Some(1);
+        let message = field(
+            |m, v| m.poll_creation_message_v3 = MessageField::some(v),
+            poll,
+        );
+        let p = payload(&PollResolver::default(), "POLL-1", message).await;
+        assert_poll(&p, &doc["payload"]);
+    }
+
+    #[tokio::test]
+    async fn resolved_vote_matches_doc() {
+        let doc = doc_example_n("Poll Messages", 1);
+        let r = PollResolver {
+            polls: Mutex::new(vec![lunch()]),
+            vote: Some(vec![hash("Sushi")]),
+            ..Default::default()
+        };
+        let p = payload(&r, "VOTE-1", vote_message()).await;
+        // The doc's resolved vote leaves out the creation-only fields.
+        let mut expected = doc["payload"].clone();
+        expected["poll"]["selectable_options_count"] = 1.into();
+        expected["poll"]["version"] = "v3".into();
+        assert_poll(&p, &expected);
+    }
+
+    #[tokio::test]
+    async fn cleared_vote_matches_doc() {
+        let doc = doc_example_n("Poll Messages", 2);
+        let mut def = lunch();
+        def.question.clear();
+        def.options.clear();
+        def.selectable_option_count = 0;
+        def.version.clear();
+        let r = PollResolver {
+            polls: Mutex::new(vec![def]),
+            vote: Some(vec![]),
+            ..Default::default()
+        };
+        let p = payload(&r, "VOTE-2", vote_message()).await;
+        assert_poll(&p, &doc);
+    }
+
+    #[tokio::test]
+    async fn add_option_matches_doc() {
+        let doc = doc_example_n("Poll Messages", 3);
+        let r = PollResolver {
+            polls: Mutex::new(vec![lunch()]),
+            ..Default::default()
+        };
+        let mut add = proto::message::PollAddOptionMessage::default();
+        add.poll_creation_message_key = MessageField::some(key("POLL-1"));
+        let mut option = proto::message::poll_creation_message::Option::default();
+        option.option_name = Some("Ramen".into());
+        add.add_option = MessageField::some(option);
+        let message = field(
+            |m, v| m.poll_add_option_message = MessageField::some(v),
+            add,
+        );
+        let p = payload(&r, "ADD-1", message).await;
+        let mut expected = doc.clone();
+        expected["poll"]["selectable_options_count"] = 1.into();
+        expected["poll"]["version"] = "v3".into();
+        assert_poll(&p, &expected);
+    }
+
+    #[tokio::test]
+    async fn unresolved_votes_degrade() {
+        // No stored definition: nothing opens the vote.
+        let p = payload(&PollResolver::default(), "VOTE-3", vote_message()).await;
+        assert_eq!(p["body"], "Poll vote: POLL-1 (decrypt failed)");
+        assert_eq!(
+            p["poll"],
+            json!({"type": "vote", "poll_id": "POLL-1", "resolution_status": "decrypt_failed"})
+        );
+        // A hash outside the catalogue.
+        let r = PollResolver {
+            polls: Mutex::new(vec![lunch()]),
+            vote: Some(vec![hash("Pizza"), hash("Tacos")]),
+            ..Default::default()
+        };
+        let p = payload(&r, "VOTE-4", vote_message()).await;
+        assert_eq!(p["body"], "Poll vote: Pizza (partially resolved)");
+        assert_eq!(p["poll"]["resolution_status"], "partially_resolved");
+        assert_eq!(
+            p["poll"]["selected_option_hashes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn encrypted_edit_replaces_definition() {
+        let edited = field(
+            |m, v| m.poll_creation_message_v3 = MessageField::some(v),
+            creation("Dinner?", &["Pizza", "Soup"]),
+        );
+        let r = PollResolver {
+            polls: Mutex::new(vec![lunch()]),
+            update: Some(edited),
+            ..Default::default()
+        };
+        let mut envelope = proto::message::SecretEncryptedMessage::default();
+        envelope.target_message_key = MessageField::some(key("POLL-1"));
+        envelope.secret_enc_type =
+            Some(proto::message::secret_encrypted_message::SecretEncType::POLL_EDIT);
+        let message = field(
+            |m, v| m.secret_encrypted_message = MessageField::some(v),
+            envelope,
+        );
+        let p = payload(&r, "EDIT-1", message.clone()).await;
+        assert_eq!(p["body"], "Poll edited: Dinner?");
+        assert_eq!(p["poll"]["type"], "edit");
+        assert_eq!(p["poll"]["options"][1]["name"], "Soup");
+        assert_eq!(r.polls.lock().unwrap()[0].question, "Dinner?");
+
+        // Without the edit's plaintext: the stored poll, marked failed.
+        let r = PollResolver {
+            polls: Mutex::new(vec![lunch()]),
+            ..Default::default()
+        };
+        let p = payload(&r, "EDIT-2", message).await;
+        assert_eq!(p["body"], "Poll edited: Lunch?");
+        assert_eq!(p["poll"]["resolution_status"], "decrypt_failed");
+    }
+}

@@ -455,3 +455,64 @@ async fn delete_chat_history_keeps_later_messages_and_calls() {
     assert!(s.get_message(DEV, "4").await.unwrap().is_some());
     assert!(s.delete_chat_history(DEV, vec![], 1, 1).await.is_err());
 }
+
+#[tokio::test]
+async fn poll_definitions_keep_newer_catalogue_and_known_secret() {
+    let s = store();
+    let def = |question: &str, updated_at: i64, secret: &[u8]| PollDefinition {
+        device_id: DEV.into(),
+        chat_jid: CHAT.into(),
+        poll_message_id: "P1".into(),
+        question: question.into(),
+        options: vec![PollOption::new("Pizza"), PollOption::new("Sushi")],
+        selectable_option_count: 1,
+        version: "v3".into(),
+        creator_jid: if secret.is_empty() {
+            String::new()
+        } else {
+            CHAT.into()
+        },
+        secret: secret.to_vec(),
+        created_at: 1,
+        updated_at,
+    };
+    s.upsert_poll(def("Lunch?", 1000, &[7; 32])).await.unwrap();
+    // An older replay without a secret changes nothing.
+    s.upsert_poll(def("Old", 500, &[])).await.unwrap();
+    let got = s.poll(DEV, CHAT, "P1").await.unwrap().unwrap();
+    assert_eq!((got.question.as_str(), got.secret.len()), ("Lunch?", 32));
+    assert_eq!(
+        got.options[0].hash,
+        "f12958816a49adfa2c6c8de8dd2144c163e92c5e375de964d533187c7d236c36"
+    );
+    // A newer edit replaces the catalogue but keeps the secret and creator.
+    s.upsert_poll(def("Dinner?", 2000, &[])).await.unwrap();
+    let got = s.poll_by_id(DEV, "P1").await.unwrap().unwrap();
+    assert_eq!(got.question, "Dinner?");
+    assert_eq!((got.secret.len(), got.creator_jid.as_str()), (32, CHAT));
+
+    s.append_poll_option(DEV, CHAT, "P1", PollOption::new("Ramen"))
+        .await
+        .unwrap();
+    s.append_poll_option(DEV, CHAT, "P1", PollOption::new("Ramen"))
+        .await
+        .unwrap();
+    let got = s.poll(DEV, CHAT, "P1").await.unwrap().unwrap();
+    assert_eq!(got.options.len(), 3);
+    assert_eq!(
+        got.options[2].hash,
+        "8930b1916b28f31f1e9c067cecce8301a2653982e8696f5b78d30229c3e0e988"
+    );
+    assert!(
+        s.append_poll_option(DEV, CHAT, "P2", PollOption::new("x"))
+            .await
+            .is_err()
+    );
+
+    // The same id under a second chat is ambiguous by id alone.
+    let mut other = def("Lunch?", 1, &[]);
+    other.chat_jid = "999@lid".into();
+    s.upsert_poll(other).await.unwrap();
+    assert!(s.poll_by_id(DEV, "P1").await.is_err());
+    assert!(s.poll(DEV, "x", "P1").await.unwrap().is_none());
+}

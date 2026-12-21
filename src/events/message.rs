@@ -148,6 +148,12 @@ pub async fn message_payload<R: Resolver>(
     let download = r.auto_download() && !(r.ignore_status_media() && is_status(&m.chat));
     media_fields(r, download, msg, &mut p).await;
     other_types(msg, &mut p);
+    if let Some(poll) = super::poll::prepare(r, m).await {
+        if !p.contains_key("body") {
+            p.insert("body".into(), poll.body().into());
+        }
+        p.insert("poll".into(), poll.to_value());
+    }
     (MESSAGE, p)
 }
 

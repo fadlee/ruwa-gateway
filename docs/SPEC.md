@@ -130,7 +130,7 @@ Semua response JSON:
 | send (dasar) | `/send/message`, `/send/image`, `/send/file`, `/send/audio`, `/send/video`, `/send/location`, `/send/contact`, `/send/link` | M1 (message) / M2 (media) |
 | send (lanjut) | `/send/sticker`, `/send/poll`, `/send/presence`, `/send/chat-presence` | M3 |
 | user | `/user/check`, `/user/info`, `/user/avatar` (GET/POST/DELETE), `/user/about`, `/user/pushname`, `/user/my/*`, `/user/business-profile`, `/user/presence/subscribe` | M2 (`check`,`info`) / M3 / GOWA v10.8.0 (`about`, hapus avatar) |
-| message | `/message/{id}/revoke|delete|reaction|update|read|played|star|unstar|forward|download` | M3 |
+| message | `/message/{id}/revoke|delete|reaction|update|read|played|star|unstar|forward|download|poll-vote` | M3 |
 | chat | `/chats`, `/chat/{jid}/messages`, `/history`, `/pin`, `/disappearing`, `/archive`, `/read`, `/mute`, `/delete` | M3 / GOWA v10.8.0 (`mute`, `delete`) |
 | group | semua `/group/*` | M3 |
 | newsletter | semua `/newsletter/*` | M4 |
@@ -190,7 +190,7 @@ tidak mencari nomor. `POST /send/chat-presence` memakai LID kontak bila diketahu
 
 | Event GOWA | Sumber `whatsapp_rust::Event` | Milestone |
 |---|---|---|
-| `message` | `Messages` (non-reaction/edit/revoke) | M1 |
+| `message` | `Messages` (non-reaction/edit/revoke); objek `poll` untuk poll dibuat/vote/edit/tambah opsi (v10.5.0) | M1 |
 | `message.ack` | `Receipt` | M1 |
 | `message.reaction` | `Messages` dengan `reactionMessage` | M2 |
 | `message.revoked` | `Messages` dengan `protocolMessage.REVOKE` | M2 |

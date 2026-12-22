@@ -2743,6 +2743,54 @@ async fn poll_vote_validates_then_needs_login() {
 }
 
 #[tokio::test]
+async fn send_interactive_validates_then_needs_login() {
+    // GOWA `POST /send/interactive`.
+    let h = harness().await;
+    let uri = "/send/interactive";
+    let reply = r#"{"name":"quick_reply","params":{"display_text":"Confirm","id":"confirm"}}"#;
+    for (payload, message) in [
+        (
+            "{}".to_owned(),
+            "body: cannot be blank; phone: cannot be blank.",
+        ),
+        (
+            r#"{"phone":"08123","body":"Hi"}"#.to_owned(),
+            "phone number must be in international format (should not start with 0). For Indonesian numbers, use 62xxx format instead of 08xxx",
+        ),
+        (
+            r#"{"phone":"628123456789","body":"Hi"}"#.to_owned(),
+            "provide either buttons or cards, not both",
+        ),
+        (
+            r#"{"phone":"628123456789","body":"Hi","buttons":[{"name":"quick_reply"}]}"#.to_owned(),
+            "button params must be a JSON object (max 16384 bytes)",
+        ),
+        (
+            format!(
+                r#"{{"phone":"628123456789","body":"Hi","cards":[{{"body":"A","buttons":[{reply}]}}]}}"#
+            ),
+            "carousel needs 2–10 cards",
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(uri, &payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+        assert_eq!(body["code"], "VALIDATION_ERROR", "{payload}");
+        assert_eq!(body["message"], message, "{payload}");
+    }
+    // The OpenAPI example and a carousel are valid, so the device is next.
+    for payload in [
+        format!(r#"{{"phone":"628123456789","body":"Confirm your order?","buttons":[{reply}]}}"#),
+        format!(
+            r#"{{"phone":"628123456789","body":"Hi","buttons":null,"cards":[{{"body":"A","buttons":[{reply}]}},{{"body":"B","buttons":[{reply}]}}]}}"#
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(uri, &payload)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{payload}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY");
+    }
+}
+
+#[tokio::test]
 async fn labels_validate_then_need_login() {
     // GOWA v10.6.0 `/labels*` and `POST /chat/{chat_jid}/label`.
     let h = harness().await;

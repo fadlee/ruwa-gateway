@@ -23,8 +23,9 @@ use crate::{
         schedule::{ListQuery, ScheduleOptions},
         send::{
             self, AudioRequest, ChatPresenceRequest, ContactRequest, DRY_RUN, DRY_RUN_CODE,
-            FileRequest, ImageRequest, LinkRequest, LocationRequest, MessageRequest, PollRequest,
-            PresenceRequest, SendResponse, SendSettings, StickerRequest, VideoRequest,
+            FileRequest, ImageRequest, InteractiveRequest, LinkRequest, LocationRequest,
+            MessageRequest, PollRequest, PresenceRequest, SendResponse, SendSettings,
+            StickerRequest, VideoRequest,
         },
     },
     wa::jid,
@@ -33,6 +34,7 @@ use crate::{
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/send/message", post(send_message))
+        .route("/send/interactive", post(send_interactive))
         .route("/send/image", post(send_image))
         .route("/send/file", post(send_file))
         .route("/send/video", post(send_video))
@@ -132,6 +134,17 @@ async fn send_message(
         .await;
     }
     Ok(ok(send::send_text(&device, req, validation).await?))
+}
+
+/// Immediate only: like GOWA, schedule fields in the body are ignored.
+async fn send_interactive(
+    State(state): State<AppState>,
+    Extension(Device(device)): Extension<Device>,
+    Body(req): Body<InteractiveRequest>,
+) -> ApiResult<Response> {
+    Ok(ok(
+        send::send_interactive(&device, req, settings(&state)).await?
+    ))
 }
 
 async fn send_image(

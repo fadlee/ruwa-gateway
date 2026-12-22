@@ -2,7 +2,10 @@
 
 use std::io::Cursor;
 
-use image::{DynamicImage, GenericImageView, ImageFormat, imageops::FilterType};
+use image::{
+    DynamicImage, GenericImageView, ImageDecoder, ImageFormat, codecs::jpeg::JpegEncoder,
+    imageops::FilterType,
+};
 
 /// GOWA `ThumbnailMaxWidth` x `ThumbnailMaxHeight`.
 const THUMB_MAX_W: u32 = 100;
@@ -92,6 +95,55 @@ pub fn prepare(bytes: Vec<u8>, compress: bool, hd: bool) -> anyhow::Result<Prepa
         height,
         thumbnail,
     })
+}
+
+/// GOWA `populateInteractiveCardImage`: full size and thumbnail of a carousel card.
+const CARD_MAX_EDGE: u32 = 1280;
+const CARD_QUALITY: u8 = 85;
+const CARD_THUMB_EDGE: u32 = 160;
+
+/// Dimensions of a JPEG or PNG; `None` for anything else.
+pub fn jpeg_or_png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    if !matches!(reader.format()?, ImageFormat::Jpeg | ImageFormat::Png) {
+        return None;
+    }
+    reader.into_dimensions().ok()
+}
+
+/// A carousel card image: EXIF-rotated, fitted in 1280x1280, transparency on
+/// white, as JPEG, plus a 160x160 center-cropped thumbnail.
+pub fn carousel_card(bytes: &[u8]) -> anyhow::Result<PreparedImage> {
+    let mut decoder = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let mut img = DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
+    let full = on_white(&fit_box(&img, CARD_MAX_EDGE, CARD_MAX_EDGE));
+    let thumb =
+        on_white(&img.resize_to_fill(CARD_THUMB_EDGE, CARD_THUMB_EDGE, FilterType::Lanczos3));
+    let mut out = Vec::new();
+    full.write_with_encoder(JpegEncoder::new_with_quality(&mut out, CARD_QUALITY))?;
+    Ok(PreparedImage {
+        bytes: out,
+        mime: ImageFormat::Jpeg.to_mime_type().to_owned(),
+        width: full.width(),
+        height: full.height(),
+        thumbnail: Some(encode(&thumb, ImageFormat::Jpeg)?),
+    })
+}
+
+/// Composite transparency onto white, since JPEG has no alpha channel.
+fn on_white(img: &DynamicImage) -> DynamicImage {
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    DynamicImage::ImageRgb8(image::RgbImage::from_fn(w, h, |x, y| {
+        let [r, g, b, a] = rgba.get_pixel(x, y).0.map(u16::from);
+        image::Rgb([r, g, b].map(|c| ((c * a + 255 * (255 - a)) / 255) as u8))
+    }))
 }
 
 /// GOWA `MaxGroupPhotoDimension` / `GroupPhotoQuality`.
@@ -234,6 +286,38 @@ mod tests {
         assert_eq!(p.mime, "image/png");
         let thumb = image::load_from_memory(&p.thumbnail.unwrap()).unwrap();
         assert_eq!(thumb.width(), 100);
+    }
+
+    #[test]
+    fn carousel_card_is_a_fitted_opaque_jpeg() {
+        let p = carousel_card(&sample_png(1600, 800)).unwrap();
+        assert_eq!((p.width, p.height), (1280, 640));
+        let thumb = p.thumbnail.unwrap();
+        assert_eq!(jpeg_or_png_size(&thumb), Some((160, 160)));
+        for bytes in [&p.bytes, &thumb] {
+            assert_eq!(image::guess_format(bytes).unwrap(), ImageFormat::Jpeg);
+            // The transparent sample turns white, not black.
+            let px = image::load_from_memory(bytes).unwrap().get_pixel(0, 0);
+            assert!(px.0[..3].iter().all(|c| *c > 250), "{px:?}");
+        }
+        // Small images keep their size.
+        let small = carousel_card(&sample_png(40, 20)).unwrap();
+        assert_eq!((small.width, small.height), (40, 20));
+        assert!(carousel_card(b"nope").is_err());
+    }
+
+    #[test]
+    fn carousel_card_honours_exif_orientation() {
+        let jpeg = encode(&DynamicImage::new_rgb8(80, 40), ImageFormat::Jpeg).unwrap();
+        // APP1: little-endian TIFF with Orientation=6 (rotate 90 degrees).
+        let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0".to_vec();
+        exif.extend([0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+        let mut rotated = jpeg[..2].to_vec();
+        rotated.extend([0xff, 0xe1, 0, exif.len() as u8 + 2]);
+        rotated.extend(exif);
+        rotated.extend(&jpeg[2..]);
+        let p = carousel_card(&rotated).unwrap();
+        assert_eq!((p.width, p.height), (40, 80));
     }
 
     #[test]

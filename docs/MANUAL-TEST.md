@@ -83,6 +83,11 @@ j $B/send/message -d "{\"phone\":\"$PB\",\"message\":\"halo dari ruwa\"}"
 - [ ] **Sticker**: PNG/JPG statis, GIF, WebP animasi 512×512 (<500KB). Cek tampil sebagai stiker di HP.
 - [ ] **Poll**: `{"phone":"$PB","question":"q","options":["a","b","c"],"max_answer":1}` lalu `max_answer:2` —
       keduanya bisa dipilih di HP B.
+- [ ] **Interactive** (`/send/interactive`, eksperimental) — cek tombol **benar-benar tampil dan bisa ditekan** di HP B
+      (Android dan iOS bila ada), ke kontak dan ke grup:
+      `{"phone":"$PB","body":"Pilih","buttons":[{"name":"quick_reply","params":{"display_text":"Ya","id":"ya"}}]}`;
+      `cta_url`, `cta_copy`, `cta_call`, `single_select`; `send_location` dengan `"params":{}`; carousel 2 kartu
+      (`cards`, satu dengan `image_base64`).
 - [ ] `POST /send/presence {"type":"available"}` / `unavailable`.
 - [ ] `POST /send/chat-presence {"phone":"$PB","action":"start"}` → HP B melihat "mengetik…"; `stop` menghentikan.
 - [ ] **Latensi kirim** (perubahan baru: kirim menunggu ack ≤5 dtk): ukur `time curl …/send/message` — normalnya

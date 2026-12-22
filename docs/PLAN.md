@@ -121,7 +121,7 @@ Acuan: release notes `v10.3.0`–`v10.8.0` + diff `docs/upstream/` `v10.2.0` →
   - [x] `POST /newsletter/create|mute|unmute`
   - [x] `/send/link` preview kustom (`preview_title|description|thumbnail_url`), styling status teks (`background_color|text_color|font`)
   - [x] `WHATSAPP_WEBHOOK_INCLUDE_RAW` (`payload.raw.info|message`; protojson via `prost-reflect` + `src/wa/whatsapp.desc`)
-- [ ] Langkah 3 — `POST /send/interactive` (`SendOptions::extra_stanza_nodes`, node `<biz>`)
+- [x] Langkah 3 — `POST /send/interactive` (tombol, daftar, minta lokasi, carousel; node `<biz>` diturunkan SDK dari isi pesan) — tampilan di HP belum diuji
 - [ ] Langkah 4 — send pacing: `WHATSAPP_SEND_PACING_*`, `429 SEND_PACING_LIMITED` + `Retry-After`, cooldown 15 menit setelah 5 penolakan
 - [ ] Langkah 5 — Blast (`/send/blasts*`, 7 path) + `sender_ref` di `/devices`
 - Di luar scope: `/call/video` (butuh worker bertanda tangan GOWA), Postgres (`DB_URI`, `CHAT_STORAGE_URI`), media S3 (`MEDIA_STORAGE`, `S3_*`), Chatwoot

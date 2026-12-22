@@ -140,7 +140,7 @@ Semua response JSON:
 | ws/ui | `/ws`, serve gowa-ui di `/` | M4 |
 | app metrics | `/app/metrics` | M4 (selesai) |
 | passkey | `/app/passkey*` | M5 (opsional) |
-| interactive | `/send/interactive` | M5 (eksperimental) |
+| interactive | `/send/interactive` | GOWA v10.8.0 (eksperimental) |
 | chatwoot, mcp | — | di luar scope v1 |
 
 ### 4.5 Login QR
@@ -292,5 +292,5 @@ CLI subcommand: `ruwa-gateway gowa` (mode GOWA; `rest`, nama sebelum v0.2 yang s
 | R3 | Migrasi sesi whatsmeow → whatsapp-rust | whatsapp-rust punya fitur `legacy-session-interop` untuk "migrating externally produced auth state" — riset terpisah (spike), default: scan ulang QR |
 | R4 | Butuh Postgres | implementasi `Backend` trait sendiri, ditunda |
 | R5 | Fitur media (kompresi video) butuh ffmpeg | opsional, deteksi saat runtime seperti GOWA |
-| R6 | Pesan interactive/native-flow | eksperimental, M5 |
+| R6 | Pesan interactive/native-flow | eksperimental; sukses API tidak menjamin tampil di HP penerima |
 | R7 | ToS WhatsApp / ban akun | sama dengan GOWA; dokumentasikan |

@@ -1,12 +1,14 @@
 //! `/send/*` logic, mirroring GOWA `usecase/send.go` and
 //! `validations/send_validation.go`.
 
+pub mod interactive;
 pub mod media;
 pub mod poll;
 pub mod presence;
 pub mod rich;
 pub mod sticker;
 
+pub use interactive::{InteractiveRequest, send_interactive};
 pub use media::{
     AudioRequest, FileRequest, ImageRequest, SendSettings, VideoRequest, send_audio, send_file,
     send_image, send_video,

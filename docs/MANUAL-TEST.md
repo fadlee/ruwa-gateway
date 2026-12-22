@@ -197,6 +197,16 @@ j "$B/send/schedules?status=active"
 - [ ] **Anti-duplikat**: matikan server tepat setelah job `running`/sebelum jatuh tempo, nyalakan lagi → terkirim **sekali** (cek `GET /chat/.../messages` hanya satu salinan; log `execution interrupted before completion` bila terpotong).
 - [ ] Hapus device (`DELETE /devices/{id}`) menghapus jadwalnya.
 
+## 11. Send pacing (`WHATSAPP_SEND_PACING_*`)
+
+Start dengan `WHATSAPP_SEND_PACING_ENABLED=true WHATSAPP_SEND_PACING_DAILY_LIMITS=3 WHATSAPP_SEND_PACING_NEW_CHAT_LIMITS=1`.
+Pesan yang dikirim dari HP hari ini (UTC) ikut dihitung.
+
+- [ ] Kiriman ke-4 → `429 SEND_PACING_LIMITED`, header `Retry-After`, `results.retry_after`; tidak sampai di HP B.
+- [ ] Restart server → tetap ditolak (jatah tidak kembali).
+- [ ] Kontak baru kedua hari itu ditolak, balasan ke chat lama tetap jalan.
+- [ ] Kirim terjadwal saat jatah habis → status tetap `active`, `attempts` tidak naik, `next_run_at` = tengah malam UTC.
+
 ---
 
 ## Temuan

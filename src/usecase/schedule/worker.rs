@@ -190,6 +190,11 @@ impl<B: Backend> Worker<B> {
                 }
                 anyhow::bail!(reason)
             }
+            Err(Failure::Deferred(reason, secs)) => {
+                let at = self.svc.now() + secs;
+                store.defer(&job.id, &job.lease_token, &reason, at).await?;
+                anyhow::bail!(reason)
+            }
             Err(Failure::Transient(reason)) => {
                 if job.attempts + 1 >= MAX_ATTEMPTS {
                     self.skip_occurrence(&job, &reason).await?;

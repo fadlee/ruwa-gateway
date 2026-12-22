@@ -21,6 +21,8 @@ diesel::table! {
         proxy_url -> Text,
         webhook_headers -> Text,
         is_business -> Bool,
+        last_paired_jid -> Text,
+        paired_at -> BigInt,
     }
 }
 
@@ -41,6 +43,11 @@ pub struct DeviceRecord {
     pub webhook_headers: String,
     /// GOWA v10.6.0: the paired account is a WhatsApp Business account.
     pub is_business: bool,
+    /// Last paired account, kept on logout. For send pacing only: never
+    /// restore a session from it.
+    pub last_paired_jid: String,
+    /// When `last_paired_jid` was first paired with this slot.
+    pub paired_at: i64,
 }
 
 /// Per-device webhook settings as the API exposes them.
@@ -70,6 +77,8 @@ impl DeviceRecord {
             proxy_url: String::new(),
             webhook_headers: "{}".to_owned(),
             is_business: false,
+            last_paired_jid: String::new(),
+            paired_at: 0,
         }
     }
 
@@ -140,11 +149,21 @@ impl Registry {
         );
         self.db
             .run(move |c| {
-                diesel::update(devices::table.find(id))
+                diesel::update(devices::table.find(&id))
                     .set((
                         devices::jid.eq(jid),
                         devices::display_name.eq(name),
                         devices::updated_at.eq(now),
+                    ))
+                    .execute(c)?;
+                // Another number starts its pacing age over; the same one
+                // keeps it across logouts.
+                diesel::update(devices::table.find(&id))
+                    .filter(devices::jid.ne(""))
+                    .filter(devices::jid.ne(devices::last_paired_jid))
+                    .set((
+                        devices::last_paired_jid.eq(devices::jid),
+                        devices::paired_at.eq(now),
                     ))
                     .execute(c)
             })
@@ -235,6 +254,20 @@ mod tests {
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].jid, "628@s.whatsapp.net");
         assert_eq!(all[1].webhook(), hook);
+        let age = async || {
+            let a = reg.all().await.unwrap().remove(0);
+            (a.last_paired_jid, a.paired_at)
+        };
+        assert_eq!(age().await, ("628@s.whatsapp.net".into(), 3));
+        // Logging out and pairing the same number again keeps its age.
+        for (jid, now) in [("", 5), ("628@s.whatsapp.net", 6)] {
+            reg.set_identity("a", jid, "", now).await.unwrap();
+            assert_eq!(age().await, ("628@s.whatsapp.net".into(), 3));
+        }
+        reg.set_identity("a", "629@s.whatsapp.net", "", 7)
+            .await
+            .unwrap();
+        assert_eq!(age().await, ("629@s.whatsapp.net".into(), 7));
 
         assert!(reg.delete("a").await.unwrap());
         assert!(!reg.delete("a").await.unwrap());

@@ -409,6 +409,33 @@ async fn an_interrupted_attempt_is_recovered_and_charged() {
 }
 
 #[tokio::test]
+async fn a_deferred_send_keeps_its_attempts_and_identity() {
+    let rig = Rig::new();
+    let id = rig.schedule(60, "once", |_| {}).await;
+    let paced = || Err(Failure::Deferred("paced".into(), 3600));
+    let fake = Fake::new((0..=MAX_ATTEMPTS).map(|_| paced()).collect());
+    let worker = rig.worker(&fake);
+    let mut t = T0 + 61;
+    // More refusals than a failing job would survive.
+    for _ in 0..=MAX_ATTEMPTS {
+        rig.at(t);
+        worker.process_due().await;
+        let job = rig.job(&id).await;
+        assert_eq!(
+            (job.status.as_str(), job.attempts, job.last_error.as_str()),
+            (ACTIVE, 0, "paced")
+        );
+        t += 3600;
+        assert_eq!(job.next_run_at, t);
+    }
+    rig.at(t);
+    worker.process_due().await;
+    assert_eq!(rig.job(&id).await.status, COMPLETED);
+    let seen = fake.seen.lock().unwrap();
+    assert!(seen.iter().all(|p| p.message_id == seen[0].message_id));
+}
+
+#[tokio::test]
 async fn a_poll_keeps_its_secret_across_a_retry() {
     let rig = Rig::new();
     let o = ScheduleOptions {

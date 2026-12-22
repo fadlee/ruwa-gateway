@@ -516,3 +516,116 @@ async fn poll_definitions_keep_newer_catalogue_and_known_secret() {
     assert!(s.poll_by_id(DEV, "P1").await.is_err());
     assert!(s.poll(DEV, "x", "P1").await.unwrap().is_none());
 }
+
+/// GOWA `testSendPacingStore`.
+#[tokio::test]
+async fn send_pacing_reads() {
+    let s = store();
+    const LID: &str = "111@lid";
+    const DAY: i64 = 1_797_638_400;
+    let hour = |h: i64| DAY + h * 3600;
+    let user = |n: &str| format!("628{n}@s.whatsapp.net");
+    let row = |id: &str, chat: &str, from_me: bool, at: i64| Message {
+        chat_jid: chat.into(),
+        is_from_me: from_me,
+        ..msg(id, at, "hello")
+    };
+    let call = |m: Message| Message {
+        media_type: "call".into(),
+        ..m
+    };
+    // Untracked until pacing asks.
+    assert_eq!(s.outgoing_revision(DEV), 0);
+    for m in [
+        // An older chat: its first message of the day lands on midnight.
+        row("old", &user("000"), true, DAY - 1),
+        row("reply", &user("000"), true, DAY),
+        // Two messages in the first second are one conversation.
+        row("new-1", &user("111"), true, hour(10)),
+        call(row("call:0", &user("111"), false, hour(-1))),
+        row("new-2", &user("111"), true, hour(10)),
+        row("new-lid", LID, true, hour(12)),
+        // The contact wrote first, or in the same second.
+        row("incoming", &user("222"), false, hour(9)),
+        row("answer", &user("222"), true, hour(9) + 60),
+        row("tie-answer", &user("444"), true, hour(14)),
+        row("tie-incoming", &user("444"), false, hour(14)),
+        // Neither a direct chat nor a message.
+        row("group", "120363000000000042@g.us", true, hour(11)),
+        call(row("call:1", &user("333"), true, hour(13))),
+        Message {
+            device_id: "other".into(),
+            ..row("new-1", &user("111"), true, hour(10))
+        },
+    ] {
+        s.store_message(m).await.unwrap();
+    }
+    let revision = s.outgoing_revision(DEV);
+    assert!(revision > 0);
+    s.store_messages(vec![row("received", &user("111"), false, hour(20))])
+        .await
+        .unwrap();
+    s.store_sent_message(row("api", "x@g.us", true, DAY - 5))
+        .await
+        .unwrap();
+    assert_eq!(s.outgoing_revision(DEV), revision);
+    s.store_messages(vec![row("phone", "x@g.us", true, DAY - 5)])
+        .await
+        .unwrap();
+    assert!(s.outgoing_revision(DEV) > revision);
+
+    for (since, sent, started) in [(DAY, 7, 2), (hour(10), 5, 2), (hour(24), 0, 0)] {
+        assert_eq!(s.sent_ids_since(DEV, since).await.unwrap().len(), sent);
+        let starts = s.chat_starts_since(DEV, since).await.unwrap();
+        assert_eq!(starts.len(), started);
+    }
+    for (chat, alias, known) in [
+        (user("999"), LID, true),
+        (user("333"), "", false),
+        (user("999"), "", false),
+    ] {
+        assert_eq!(
+            s.has_chat_history(DEV, &chat, alias).await.unwrap(),
+            known,
+            "{chat} {alias}"
+        );
+    }
+    let start = |chat: &str, alias: &str, at: i64| ChatStart {
+        chat: chat.into(),
+        alias: alias.into(),
+        at,
+    };
+    let candidates = [
+        start(&user("111"), "", hour(10)),
+        start(LID, &user("222"), hour(9)),
+        start("222@lid", &user("000"), DAY),
+        start(&user("333"), "", hour(14)),
+    ];
+    assert_eq!(s.count_chat_starts(DEV, &candidates).await.unwrap(), 2);
+    assert_eq!(s.count_chat_starts("other", &candidates).await.unwrap(), 4);
+    assert_eq!(s.count_chat_starts(DEV, &[]).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn send_pacing_count_uses_its_index() {
+    #[derive(QueryableByName)]
+    struct Plan {
+        #[diesel(sql_type = Text)]
+        detail: String,
+    }
+    let plan = store()
+        .db
+        .run(|c| {
+            diesel::sql_query(format!("EXPLAIN QUERY PLAN {}", pacing_ops::SENT_SINCE))
+                .bind::<Text, _>("d")
+                .bind::<BigInt, _>(0)
+                .load::<Plan>(c)
+        })
+        .await
+        .unwrap();
+    assert!(
+        plan[0].detail.contains("idx_messages_outgoing"),
+        "{}",
+        plan[0].detail
+    );
+}

@@ -117,6 +117,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
                 create_default: true,
                 restore_paired: true,
                 full_history: cfg.full_history(),
+                pacing: cfg.send_pacing()?,
             },
         },
         webhook,

@@ -440,7 +440,12 @@ pub async fn forward(
     )
     .await
     {
-        Err(error) if media && !req.force_reupload => {
+        // A refusal of the send itself (pacing, 463) is not about the media.
+        Err(error)
+            if media
+                && !req.force_reupload
+                && error.status != axum::http::StatusCode::TOO_MANY_REQUESTS =>
+        {
             match reupload_forward(&client, &recipient, &message, duration).await {
                 Ok((msg, handle)) => {
                     deliver_media(

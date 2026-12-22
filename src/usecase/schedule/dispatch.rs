@@ -125,6 +125,8 @@ async fn run(
 fn classify(error: ApiError) -> Failure {
     if error.code == "VALIDATION_ERROR" {
         Failure::Permanent(error.message)
+    } else if let Some(secs) = error.retry_after {
+        Failure::Deferred(error.message, secs as i64)
     } else {
         Failure::Transient(error.message)
     }

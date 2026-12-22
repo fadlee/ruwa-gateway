@@ -17,9 +17,13 @@ impl ChatStore {
     /// `context_metadata` keeps any stored reply context.
     pub async fn store_message(&self, message: Message) -> anyhow::Result<()> {
         let now = crate::device::now();
+        let sent_by = message.is_from_me.then(|| message.device_id.clone());
         self.db
             .run(move |c| upsert_message(c, &message, CONTENT_REPLACE, now))
             .await?;
+        if let Some(device) = sent_by {
+            self.note_outgoing(&device);
+        }
         Ok(())
     }
 
@@ -39,6 +43,11 @@ impl ChatStore {
             return Ok(());
         }
         let now = crate::device::now();
+        let senders: std::collections::BTreeSet<String> = batch
+            .iter()
+            .filter(|m| m.is_from_me)
+            .map(|m| m.device_id.clone())
+            .collect();
         self.db
             .run(move |c| {
                 c.transaction(|c| {
@@ -48,7 +57,11 @@ impl ChatStore {
                     Ok(())
                 })
             })
-            .await
+            .await?;
+        for device in senders {
+            self.note_outgoing(&device);
+        }
+        Ok(())
     }
 
     /// Device-scoped lookup by id (GOWA `GetMessageByIDAndDevice`).

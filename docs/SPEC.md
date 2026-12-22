@@ -263,6 +263,9 @@ Aturan flag (mengikuti cobra GOWA): flag pendek `-p` (`--port`), `-H` (`--host`)
 | `--full-history-size-mb` | `WHATSAPP_FULL_HISTORY_SIZE_MB` | `10240` (`FullSyncSizeMbLimit`; < 1 atau bukan angka → gagal start) |
 | `--presence-pulse-enabled` | `WHATSAPP_PRESENCE_PULSE_ENABLED` | `true` |
 | `--presence-pulse-interval`, `--presence-pulse-duration` | `WHATSAPP_PRESENCE_PULSE_INTERVAL`, `..._DURATION` | `24h`, `5m` |
+| `--send-pacing-enabled` | `WHATSAPP_SEND_PACING_ENABLED` | `false` (`true` = batasi kiriman per akun; butuh batas harian) |
+| `--send-pacing-daily-limits` | `WHATSAPP_SEND_PACING_DAILY_LIMITS` | — (mis. `20,40,80,160`: batas kiriman per hari UTC sejak pairing, entri terakhir berulang; salah tulis → gagal start walau pacing mati) |
+| `--send-pacing-new-chat-limits` | `WHATSAPP_SEND_PACING_NEW_CHAT_LIMITS` | — (format sama, percakapan pribadi baru per hari UTC, balasan tidak dihitung; kosong/`0` = tanpa batas) |
 | `--autoreply` | `WHATSAPP_AUTO_REPLY` | — (nama flag sama dengan GOWA; `--auto-reply` dari v0.2.0 tetap diterima sebagai alias tersembunyi) |
 | `--auto-mark-read` | `WHATSAPP_AUTO_MARK_READ` | `false` |
 | `--auto-reject-call` | `WHATSAPP_AUTO_REJECT_CALL` | `false` |

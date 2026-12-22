@@ -3,7 +3,7 @@
 
 use axum::{
     Json,
-    http::StatusCode,
+    http::{StatusCode, header::RETRY_AFTER},
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
@@ -17,6 +17,9 @@ pub struct ApiError {
     pub code: String,
     pub message: String,
     pub results: Option<Value>,
+    /// Seconds until another try makes sense. Sent as `Retry-After` with a
+    /// 429; the scheduler also waits this long without using an attempt.
+    pub retry_after: Option<u64>,
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
@@ -28,7 +31,13 @@ impl ApiError {
             code: code.into(),
             message: message.into(),
             results: None,
+            retry_after: None,
         }
+    }
+
+    pub fn retry_after(mut self, secs: u64) -> Self {
+        self.retry_after = Some(secs);
+        self
     }
 
     pub fn with_results(mut self, results: impl Serialize) -> Self {
@@ -115,6 +124,12 @@ impl IntoResponse for ApiError {
             message: self.message,
             results: self.results,
         };
-        (self.status, Json(body)).into_response()
+        let mut response = (self.status, Json(body)).into_response();
+        if self.status == StatusCode::TOO_MANY_REQUESTS
+            && let Some(secs) = self.retry_after
+        {
+            response.headers_mut().insert(RETRY_AFTER, secs.into());
+        }
+        response
     }
 }

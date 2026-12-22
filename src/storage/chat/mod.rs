@@ -9,13 +9,20 @@ mod chat_ops;
 mod contact_ops;
 mod message_ops;
 mod models;
+mod pacing_ops;
 mod poll_ops;
 
 pub use models::{
     Chat, ChatFilter, Contact, ContactName, EditOutcome, MAX_LIMIT, Message, MessageEdit,
     MessageFilter, MessageWithReactions, Reaction,
 };
+pub use pacing_ops::ChatStart;
 pub use poll_ops::{PollDefinition, PollOption};
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use diesel::{
     prelude::*,
@@ -28,6 +35,8 @@ use models::{chats, contacts, message_edits, message_reactions, messages};
 #[derive(Clone)]
 pub struct ChatStore {
     pub(super) db: Db,
+    /// Revision per account for send pacing (GOWA `outgoingRevisions`).
+    outgoing: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 pub(super) const UPSERT_MESSAGE: &str = "
@@ -189,7 +198,10 @@ pub(super) fn clamp_limit(limit: i64) -> i64 {
 
 impl ChatStore {
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self {
+            db,
+            outgoing: Arc::default(),
+        }
     }
 
     // ---- maintenance ----

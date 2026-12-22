@@ -351,6 +351,39 @@ impl ScheduleStore {
         Ok(())
     }
 
+    /// Hand a claimed job back untouched: nothing was dispatched, so it keeps
+    /// its attempts and pinned identity (GOWA `DeferScheduledSend`).
+    pub async fn defer(
+        &self,
+        id: &str,
+        token: &str,
+        last_error: &str,
+        next_run_at: i64,
+    ) -> anyhow::Result<()> {
+        let (id, token, last_error) = (id.to_owned(), token.to_owned(), last_error.to_owned());
+        let t = now();
+        self.db
+            .run(move |c| {
+                diesel::update(
+                    scheduled_sends::table
+                        .filter(scheduled_sends::id.eq(id))
+                        .filter(scheduled_sends::status.eq(RUNNING))
+                        .filter(scheduled_sends::lease_token.eq(token)),
+                )
+                .set((
+                    scheduled_sends::status.eq(ACTIVE),
+                    scheduled_sends::last_error.eq(last_error),
+                    scheduled_sends::next_run_at.eq(next_run_at),
+                    scheduled_sends::lease_token.eq(""),
+                    scheduled_sends::lease_until.eq(None::<i64>),
+                    scheduled_sends::updated_at.eq(t),
+                ))
+                .execute(c)
+            })
+            .await?;
+        Ok(())
+    }
+
     /// Back to `active` for another try. With no attempts on record the next
     /// run has not been sent under any id yet, so the pinned id is dropped.
     pub async fn retry(

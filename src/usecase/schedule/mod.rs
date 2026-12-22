@@ -53,6 +53,9 @@ pub enum Failure {
     Permanent(String),
     /// Offline device, network, WhatsApp error: worth another try.
     Transient(String),
+    /// Not dispatched (send pacing): try the same occurrence again after this
+    /// many seconds, without using an attempt.
+    Deferred(String, i64),
 }
 
 /// What the worker needs from the outside world.

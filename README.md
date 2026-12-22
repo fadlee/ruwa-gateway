@@ -108,6 +108,7 @@ reused. Every env var also has a matching CLI flag (`ruwa-gateway gowa --help`).
 | `APP_TRUSTED_ORIGINS` | Extra browser origins allowed to make state-changing requests (see [Security](#security)) |
 | `APP_TRUSTED_PROXIES` | Reverse proxies whose `X-Forwarded-*` headers are honoured |
 | `APP_STATICS_REQUIRE_AUTH` | Require basic auth for QR codes and media under `/statics` |
+| `WHATSAPP_SEND_PACING_ENABLED`, `WHATSAPP_SEND_PACING_DAILY_LIMITS`, `WHATSAPP_SEND_PACING_NEW_CHAT_LIMITS` | Opt-in daily limits on sends and new conversations per account (`429` with `Retry-After` when used up) |
 | `WHATSAPP_WEBHOOK`, `WHATSAPP_WEBHOOK_SECRET`, `WHATSAPP_WEBHOOK_EVENTS` | Webhook targets, HMAC secret, event filter |
 | `WHATSAPP_PROXY` | Proxy for WhatsApp connections (`http://` or `socks5://`) |
 | `WHATSAPP_VOIP_ENABLED` | Enable the voice call endpoints |

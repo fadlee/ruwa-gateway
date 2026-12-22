@@ -274,6 +274,32 @@ pub struct Config {
     )]
     pub presence_pulse_duration: std::time::Duration,
 
+    /// Limit daily sends and new conversations per paired account.
+    #[arg(
+        long = "send-pacing-enabled",
+        env = "WHATSAPP_SEND_PACING_ENABLED",
+        default_value_t = false,
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
+    )]
+    pub send_pacing_enabled: bool,
+
+    /// Sends per UTC day since pairing, the last entry repeating (e.g.
+    /// `20,40,80,160`). Required when pacing is enabled.
+    #[arg(
+        long = "send-pacing-daily-limits",
+        env = "WHATSAPP_SEND_PACING_DAILY_LIMITS",
+        default_value = ""
+    )]
+    pub send_pacing_daily_limits: String,
+
+    /// New direct conversations per UTC day, same format; 0 = no cap.
+    #[arg(
+        long = "send-pacing-new-chat-limits",
+        env = "WHATSAPP_SEND_PACING_NEW_CHAT_LIMITS",
+        default_value = ""
+    )]
+    pub send_pacing_new_chat_limits: String,
+
     /// GOWA spells the flag `--autoreply`; `--auto-reply` (v0.2.0) stays accepted.
     #[arg(
         long = "autoreply",
@@ -397,6 +423,15 @@ pub enum ConfigError {
     /// which would bypass the proxy the operator asked for).
     #[error("invalid WHATSAPP_PROXY: {0}")]
     InvalidProxy(String),
+    #[error("send pacing needs WHATSAPP_SEND_PACING_DAILY_LIMITS or --send-pacing-daily-limits")]
+    MissingSendPacingLimits,
+    #[error("{env} or --{flag}: entry {entry} ({value:?}) must be a whole number of at least 1")]
+    InvalidSendPacingLimit {
+        env: &'static str,
+        flag: &'static str,
+        entry: usize,
+        value: String,
+    },
     #[error("invalid APP_TRUSTED_PROXIES entry {0:?}: expected an IP or CIDR")]
     InvalidTrustedProxy(String),
 }
@@ -448,11 +483,37 @@ impl Config {
     pub fn validate(&self) -> Result<Vec<Credential>, ConfigError> {
         self.proxy()?;
         self.trusted_proxies()?;
+        self.send_pacing()?;
         let creds = self.credentials()?;
         if creds.is_empty() && !self.host.is_loopback() && !self.allow_unauthenticated {
             return Err(ConfigError::UnauthenticatedPublicBind(self.host));
         }
         Ok(creds)
+    }
+
+    /// `WHATSAPP_SEND_PACING_*`; `None` when disabled. A malformed list is an
+    /// error even then, so a typo never runs without the intended limits.
+    pub fn send_pacing(&self) -> Result<Option<crate::device::pacing::Limits>, ConfigError> {
+        let daily = pacing_limits(
+            &self.send_pacing_daily_limits,
+            "WHATSAPP_SEND_PACING_DAILY_LIMITS",
+            "send-pacing-daily-limits",
+        )?;
+        let new_chats = match self.send_pacing_new_chat_limits.trim() {
+            "0" => Vec::new(),
+            raw => pacing_limits(
+                raw,
+                "WHATSAPP_SEND_PACING_NEW_CHAT_LIMITS",
+                "send-pacing-new-chat-limits",
+            )?,
+        };
+        if !self.send_pacing_enabled {
+            return Ok(None);
+        }
+        if daily.is_empty() {
+            return Err(ConfigError::MissingSendPacingLimits);
+        }
+        Ok(Some(crate::device::pacing::Limits { daily, new_chats }))
     }
 
     /// `WHATSAPP_FULL_HISTORY_*` as device options (`None` when disabled).
@@ -473,6 +534,31 @@ impl Config {
             format!("/{trimmed}")
         }
     }
+}
+
+/// GOWA `ParseSendPacingLimits`; blank means no list.
+fn pacing_limits(
+    raw: &str,
+    env: &'static str,
+    flag: &'static str,
+) -> Result<Vec<usize>, ConfigError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    raw.split(',')
+        .enumerate()
+        .map(|(i, part)| {
+            part.trim().parse().ok().filter(|n| *n >= 1).ok_or_else(|| {
+                ConfigError::InvalidSendPacingLimit {
+                    env,
+                    flag,
+                    entry: i + 1,
+                    value: part.to_owned(),
+                }
+            })
+        })
+        .collect()
 }
 
 /// Raw `WHATSAPP_PROXY`. Kept as text so clap never echoes it (with its
@@ -728,6 +814,57 @@ mod tests {
             "/gowa"
         );
         assert_eq!(cfg(&[]).normalized_base_path(), "");
+    }
+
+    #[test]
+    fn send_pacing_matches_gowa() {
+        // GOWA `TestLoadSendPacingConfig`.
+        let pacing = |enabled: &str, daily: &str, new: &str| {
+            cfg(&[
+                &format!("--send-pacing-enabled={enabled}"),
+                &format!("--send-pacing-daily-limits={daily}"),
+                &format!("--send-pacing-new-chat-limits={new}"),
+            ])
+            .send_pacing()
+            .map(|limits| limits.map(|l| (l.daily, l.new_chats)))
+            .map_err(|e| e.to_string())
+        };
+        assert_eq!(cfg(&[]).send_pacing(), Ok(None));
+        assert_eq!(
+            pacing("true", "20, 40,80", "5,10"),
+            Ok(Some((vec![20, 40, 80], vec![5, 10])))
+        );
+        assert_eq!(pacing("true", "20", "0"), Ok(Some((vec![20], vec![]))));
+        let daily = "WHATSAPP_SEND_PACING_DAILY_LIMITS or --send-pacing-daily-limits";
+        for (enabled, limits, new, error) in [
+            ("true", "", "5", format!("send pacing needs {daily}")),
+            (
+                "true",
+                "20,,40",
+                "",
+                format!("{daily}: entry 2 (\"\") must be a whole number of at least 1"),
+            ),
+            (
+                "false",
+                "20;40",
+                "",
+                format!("{daily}: entry 1 (\"20;40\") must be a whole number of at least 1"),
+            ),
+            (
+                "true",
+                "0",
+                "",
+                format!("{daily}: entry 1 (\"0\") must be a whole number of at least 1"),
+            ),
+            (
+                "false",
+                "",
+                "5,-1",
+                "WHATSAPP_SEND_PACING_NEW_CHAT_LIMITS or --send-pacing-new-chat-limits: entry 2 (\"-1\") must be a whole number of at least 1".into(),
+            ),
+        ] {
+            assert_eq!(pacing(enabled, limits, new), Err(error));
+        }
     }
 
     #[test]

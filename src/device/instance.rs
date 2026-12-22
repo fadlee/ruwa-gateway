@@ -14,6 +14,7 @@ use tokio::sync::{Mutex, watch};
 
 use super::{
     DeviceManager,
+    pacing::{Hold, Refusal, SendPacing, Sender},
     processor::{Job, JobKind, Relay},
 };
 use crate::events::IncomingMessage;
@@ -57,6 +58,10 @@ pub struct DeviceInstance {
     handle: Mutex<Option<BotHandle>>,
     client: StdRwLock<Option<Arc<Client>>>,
     jid: StdRwLock<Option<String>>,
+    /// Last paired account and when it was first paired (send pacing age).
+    paired: StdRwLock<(String, i64)>,
+    /// `WHATSAPP_SEND_PACING_*`, shared by all slots; `None` when off.
+    pacing: Option<Arc<SendPacing>>,
     /// GOWA `isBusiness`: captured when the account pairs, kept across restarts.
     is_business: AtomicBool,
     pub qr: watch::Sender<Option<QrCode>>,
@@ -84,6 +89,7 @@ pub struct DeviceInstance {
 }
 
 impl DeviceInstance {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         record: &DeviceRecord,
         dir: PathBuf,
@@ -91,6 +97,7 @@ impl DeviceInstance {
         chats: ChatStore,
         outbox: Option<tokio::sync::mpsc::UnboundedSender<Job>>,
         observer: Option<super::Observer>,
+        pacing: Option<Arc<SendPacing>>,
         me: std::sync::Weak<DeviceInstance>,
     ) -> Self {
         let jid = Some(record.jid.clone()).filter(|j| !j.is_empty());
@@ -107,6 +114,8 @@ impl DeviceInstance {
             client: StdRwLock::new(None),
             is_business: AtomicBool::new(record.is_business),
             jid: StdRwLock::new(jid),
+            paired: StdRwLock::new((record.last_paired_jid.clone(), record.paired_at)),
+            pacing,
             qr: watch::channel(None).0,
             pair: watch::channel(None).0,
             local_logout: AtomicBool::new(false),
@@ -235,6 +244,13 @@ impl DeviceInstance {
         if jid.is_none() {
             self.set_business(false).await;
         }
+        let now = super::now();
+        if let Some(jid) = &jid {
+            let mut paired = self.paired.write().expect("paired lock");
+            if paired.0 != *jid {
+                *paired = (jid.clone(), now);
+            }
+        }
         *self.jid.write().expect("jid lock") = jid.clone();
         let name = if jid.is_some() {
             self.display_name()
@@ -243,16 +259,35 @@ impl DeviceInstance {
         };
         if let Err(error) = self
             .registry
-            .set_identity(
-                &self.id,
-                jid.as_deref().unwrap_or_default(),
-                &name,
-                super::now(),
-            )
+            .set_identity(&self.id, jid.as_deref().unwrap_or_default(), &name, now)
             .await
         {
             tracing::warn!(device = %self.id, %error, "could not persist device identity");
         }
+    }
+
+    /// Admit a send under this account's allowance, right before dispatch.
+    /// `None` when pacing is off.
+    pub(crate) async fn reserve_send(
+        &self,
+        client: &Client,
+        recipient: &sdk::Jid,
+        pinned: Option<&str>,
+    ) -> Result<Option<Hold>, Refusal> {
+        let Some(pacing) = &self.pacing else {
+            return Ok(None);
+        };
+        let jid = self
+            .jid()
+            .ok_or_else(|| anyhow::anyhow!("device context is required"))?;
+        let paired_at = self.paired.read().expect("paired lock").1;
+        let sender = Sender {
+            chats: &self.chats,
+            jid: &jid,
+            paired_at,
+            aliases: client,
+        };
+        pacing.reserve(sender, recipient, pinned).await.map(Some)
     }
 
     pub fn chats(&self) -> &ChatStore {

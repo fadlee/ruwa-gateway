@@ -30,6 +30,7 @@ Error dirender `Recovery` middleware GOWA sebagai `{code, message, results?}`:
 | 500 | `INVALID_WA_CLI` | `your WhatsApp CLI is invalid or empty` | `ErrWaCLI` | — (pakai `AUTHENTICATION_ERROR` not connected) |
 | 500 | `UPLOAD_MEDIA_ERROR` | (bervariasi) | `WaUploadMediaError` | Fase 2 |
 | 429 | `WA_REACHOUT_TIMELOCK` | teks panjang error 463 | `ErrWaReachoutTimelock` | ✅ (dari nack server 463) |
+| 429 | `SEND_PACING_LIMITED` | `Send pacing: <alasan>. Retry in N seconds.` + `results.retry_after` + header `Retry-After` | `SendPacingError` | ✅ (hanya bila `WHATSAPP_SEND_PACING_ENABLED=true`) |
 | 404 | `AVATAR_NOT_SET` | (bervariasi) | `AvatarNotSetError` | Fase 3 |
 | 403 | `AVATAR_HIDDEN` | (bervariasi) | `AvatarHiddenError` | Fase 3 |
 | 404 | `DEVICE_NOT_FOUND` | `device not found; create a device first from /api/devices or provide a valid X-Device-Id` + `results.device_id` | `DeviceMiddleware` | ✅ |

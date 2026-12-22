@@ -30,7 +30,10 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    device::DeviceInstance,
+    device::{
+        DeviceInstance,
+        pacing::{Hold, Outcome},
+    },
     error::{ApiError, ApiResult},
     wa::{
         Jid,
@@ -518,21 +521,45 @@ pub(crate) async fn deliver_media(
         .try_with(Clone::clone)
         .ok()
         .and_then(|pinned| crate::wa::sdk::MessageId::new(&pinned.message_id).ok());
-    let message_id = match handle.filter(|_| recipient.server == crate::wa::Server::Newsletter) {
+    let mut hold = device
+        .reserve_send(client, recipient, pinned_id.as_ref().map(AsRef::as_ref))
+        .await?;
+    let pinned = pinned_id.as_ref().map(ToString::to_string);
+    let sent = match handle.filter(|_| recipient.server == crate::wa::Server::Newsletter) {
         Some(handle) => crate::wa::newsletter::send(client, recipient, &message, handle, pinned_id)
             .await
-            .map_err(ApiError::internal)?,
+            .map_err(|e| (Outcome::Uncertain { id: pinned }, ApiError::internal(e))),
         None => {
             let mut request = SendRequest::new(recipient, message.clone());
             if let Some(id) = pinned_id {
                 request = request.with_options(SendOptions::default().with_message_id(id));
             }
-            let sent = client.send(request).await.map_err(send_error)?;
-            sent.message_id.to_string()
+            match client.send(request).await {
+                Ok(sent) => Ok(sent.message_id.to_string()),
+                Err(error) => Err((send_outcome(&error, pinned), send_error(error))),
+            }
         }
     };
+    let settle = |hold: &mut Option<Hold>, outcome| {
+        if let Some(hold) = hold.take() {
+            hold.finish(outcome);
+        }
+    };
+    let message_id = match sent {
+        Ok(id) => id,
+        Err((outcome, error)) => {
+            settle(&mut hold, outcome);
+            return Err(error);
+        }
+    };
+    if let Some(hold) = &mut hold {
+        hold.dispatched(&message_id);
+    }
     // whatsmeow waits for the server ack, so a nack (463 …) fails the request.
-    if let Some(Some(code)) = device.acks.wait(&message_id, ACK_WAIT).await {
+    let verdict = device.acks.wait(&message_id, ACK_WAIT).await;
+    let now = crate::device::now();
+    settle(&mut hold, ack_outcome(&verdict, &message_id, now));
+    if let Some(Some(code)) = verdict {
         return Err(nack_error(&code));
     }
     let own_jid = client
@@ -540,7 +567,6 @@ pub(crate) async fn deliver_media(
         .map(|pn| pn.to_non_ad())
         .or_else(|| device.jid().and_then(|j| parse_jid(&j).ok()));
     let own = own_jid.as_ref().map(Jid::to_string).unwrap_or_default();
-    let now = crate::device::now();
     if let Err(error) = crate::device::store_sent(
         device.chats(),
         &device.storage_partition(),
@@ -616,7 +642,7 @@ pub(crate) fn base_context(is_forwarded: bool, duration: Option<i64>) -> proto::
 }
 
 /// How long a send waits for the server's verdict before assuming success.
-const ACK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const ACK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// GOWA `ErrWaReachoutTimelock` text.
 const REACHOUT_TIMELOCK: &str = "WhatsApp rejected this send with error 463 (reach-out timelock). This is WhatsApp's server-side anti-spam restriction on starting new chats and cannot be bypassed by the API. It usually means there is no prior conversation with this recipient, or the sending account is temporarily restricted from reaching new contacts. To get through: ask the recipient to message you first, reply within an already-established conversation, or open and send the chat once from the phone linked to this session, then reduce your sending rate and wait for the restriction to clear. Newly-linked or low-activity numbers are affected most.";
@@ -632,6 +658,41 @@ pub(crate) fn nack_error(code: &str) -> ApiError {
         );
     }
     ApiError::internal(format!("server returned error {code}"))
+}
+
+/// What a server verdict means for send pacing. Silence is not a success:
+/// it neither resets the breaker nor counts toward it.
+pub(crate) fn ack_outcome(
+    verdict: &Option<crate::device::acks::Verdict>,
+    id: &str,
+    at: i64,
+) -> Outcome {
+    let id = id.to_owned();
+    match verdict {
+        Some(None) => Outcome::Accepted { id, at },
+        Some(Some(_)) => Outcome::Refused { id },
+        None => Outcome::Uncertain { id: Some(id) },
+    }
+}
+
+/// Whether a failed send can still have reached WhatsApp. Only errors the SDK
+/// raises before writing the stanza give the allowance back.
+pub(crate) fn send_outcome(error: &SendError, id: Option<String>) -> Outcome {
+    use crate::wa::sdk::client::ClientError;
+    match error {
+        SendError::MessageRef(_)
+        | SendError::InvalidSecret(_)
+        | SendError::NotLoggedIn
+        | SendError::Client(ClientError::NotConnected | ClientError::NotLoggedIn)
+        | SendError::Iq(_)
+        | SendError::InvalidRequest(_)
+        | SendError::StatusRecipients(_)
+        | SendError::NoRecipientDevice(_)
+        | SendError::PrimaryDeviceRejected(_)
+        | SendError::RequiredSenderKeyDistribution(_)
+        | SendError::RecipientNoLid(_) => Outcome::Unsent,
+        _ => Outcome::Uncertain { id },
+    }
 }
 
 pub(crate) fn send_error(error: SendError) -> ApiError {
@@ -732,6 +793,31 @@ mod tests {
     fn go_time_format() {
         let t = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
         assert_eq!(go_time_string(t), "2023-11-14 22:13:20 +0000 UTC");
+    }
+
+    #[test]
+    fn pacing_outcomes() {
+        assert_eq!(
+            ack_outcome(&Some(None), "a", 7),
+            Outcome::Accepted {
+                id: "a".into(),
+                at: 7
+            }
+        );
+        assert_eq!(
+            ack_outcome(&Some(Some("463".into())), "a", 7),
+            Outcome::Refused { id: "a".into() }
+        );
+        let lost = Outcome::Uncertain {
+            id: Some("a".into()),
+        };
+        assert_eq!(ack_outcome(&None, "a", 7), lost);
+        let id = || Some("a".to_owned());
+        assert_eq!(send_outcome(&SendError::NotLoggedIn, id()), Outcome::Unsent);
+        assert_eq!(
+            send_outcome(&SendError::Internal("boom".into()), id()),
+            lost
+        );
     }
 
     #[test]

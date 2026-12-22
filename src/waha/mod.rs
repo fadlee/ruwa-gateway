@@ -159,6 +159,7 @@ pub async fn run(cfg: WahaConfig) -> anyhow::Result<()> {
                 create_default: false,
                 restore_paired: false,
                 full_history: None,
+                pacing: None,
             },
         },
         Dispatcher::disabled()?,

@@ -13,6 +13,7 @@ pub mod hub;
 mod ingest;
 mod instance;
 pub mod live_updates;
+pub mod pacing;
 pub mod presence;
 mod processor;
 
@@ -77,6 +78,8 @@ pub struct DeviceOptions {
     /// `WHATSAPP_FULL_HISTORY_*`: ask the phone for the full history when a
     /// slot pairs (`None` = recent history only, the default).
     pub full_history: Option<FullHistory>,
+    /// `WHATSAPP_SEND_PACING_*`; `None` when off (always in `ruwa waha`).
+    pub pacing: Option<pacing::Limits>,
 }
 
 /// GOWA full history sync (`history_sync_props.go`): pair as `DESKTOP` and
@@ -135,6 +138,7 @@ pub struct DeviceManager {
     voip: crate::usecase::voip::VoipManager,
     devices: RwLock<BTreeMap<String, Arc<DeviceInstance>>>,
     observer: Option<Observer>,
+    pacing: Option<Arc<pacing::SendPacing>>,
     events: mpsc::UnboundedSender<processor::Job>,
     hub: hub::Hub,
 }
@@ -189,8 +193,10 @@ impl DeviceManager {
         let (tx, rx) = mpsc::unbounded_channel();
         let call_logs = crate::storage::call_log::CallLogStore::new(db.clone());
         let voip = crate::usecase::voip::VoipManager::new();
+        let pacing = opts.pacing.clone().map(pacing::SendPacing::new);
         let manager = Arc::new(Self {
             opts,
+            pacing: pacing.map(Arc::new),
             registry: Registry::new(db.clone()),
             chats: ChatStore::new(db),
             call_logs: call_logs.clone(),
@@ -250,6 +256,7 @@ impl DeviceManager {
                 self.chats.clone(),
                 outbox,
                 self.observer.clone(),
+                self.pacing.clone(),
                 me.clone(),
             )
         });

@@ -54,7 +54,10 @@ pub(super) async fn auto_reply(
     media: &MediaSettings,
     m: &IncomingMessage,
 ) {
-    use crate::wa::sdk::prelude::SendRequest;
+    use crate::{
+        usecase::send::{ACK_WAIT, ack_outcome, send_outcome},
+        wa::sdk::prelude::SendRequest,
+    };
 
     if media.auto_reply.is_empty()
         || m.is_from_me
@@ -63,24 +66,46 @@ pub(super) async fn auto_reply(
     {
         return;
     }
+    let recipient = m.sender.to_non_ad();
+    // A refused reply is dropped: the contact's next message asks again.
+    let hold = match device.reserve_send(client, &recipient, None).await {
+        Ok(hold) => hold,
+        Err(error) => {
+            let error = crate::error::ApiError::from(error).message;
+            tracing::info!(device = %device.id(), %error, "auto-reply skipped");
+            return;
+        }
+    };
     let mut reply = crate::wa::proto::Message::default();
     reply.conversation = Some(media.auto_reply.clone());
     let sent = match client
-        .send(SendRequest::new(&m.sender.to_non_ad(), reply.clone()))
+        .send(SendRequest::new(&recipient, reply.clone()))
         .await
     {
         Ok(sent) => sent,
         Err(error) => {
+            if let Some(hold) = hold {
+                hold.finish(send_outcome(&error, None));
+            }
             tracing::error!(device = %device.id(), %error, "failed to send auto-reply");
             return;
         }
     };
+    if let Some(mut hold) = hold {
+        // Events are handled in order, so the ack is awaited elsewhere.
+        let (device, id) = (device.clone(), sent.message_id.to_string());
+        hold.dispatched(&id);
+        tokio::spawn(async move {
+            let verdict = device.acks.wait(&id, ACK_WAIT).await;
+            hold.finish(ack_outcome(&verdict, &id, device::now()));
+        });
+    }
     let own = own_jid(client).map(|j| j.to_string()).unwrap_or_default();
     if let Err(error) = device::store_sent(
         device.chats(),
         &device.storage_partition(),
         &own,
-        &m.sender.to_non_ad(),
+        &recipient,
         sent.message_id.as_ref(),
         &media.auto_reply,
         device::now(),

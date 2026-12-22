@@ -124,7 +124,7 @@ Gunakan id dari pesan yang A kirim/terima.
 - [ ] `delete` ("untuk saya") dan `star`/`unstar` → tercermin di HP A.
 - [ ] `read` pesan masuk (1:1 dan grup) → B melihat centang biru.
 - [ ] `played` pada voice note masuk.
-- [ ] `forward` ke chat lain (teks, gambar; `force_reupload:true`).
+- [ ] `forward` ke chat lain (teks, gambar; `force_reupload:true`), pesan sampai **satu kali**; gambar ke newsletter tanpa `force_reupload`.
 - [ ] `download` media masuk → `file_url` + berkas ada di `statics/media/<phone>/…`.
 
 ## 6. Grup (`/group/*`) — akun A admin

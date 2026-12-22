@@ -40,6 +40,12 @@ fn is_forward_media(m: &Message) -> bool {
     FORWARDABLE_MEDIA.contains(&m.media_type.as_str())
 }
 
+/// Media is uploaded again only on request, or for a newsletter, which needs
+/// an unencrypted upload and its handle.
+fn needs_reupload(m: &Message, recipient: &Jid, force: bool) -> bool {
+    is_forward_media(m) && (force || recipient.server == crate::wa::Server::Newsletter)
+}
+
 /// Checks run before a forward is scheduled and again when it falls due
 /// (GOWA `validateScheduledForward`): a forward that can never be sent is
 /// rejected now, and one whose source was deleted meanwhile fails for good.
@@ -388,8 +394,7 @@ async fn reupload_forward(
 }
 
 /// GOWA `SendForward`: resend a stored message, marked forwarded. Media is
-/// relayed from the same CDN blob, re-uploaded when that fails or when
-/// `force_reupload` is set.
+/// relayed from the same CDN blob unless [`needs_reupload`].
 pub async fn forward(
     device: &DeviceInstance,
     message_id: &str,
@@ -423,14 +428,14 @@ pub async fn forward(
             .filter(|d| *d != 0),
     };
     let content = forward_content(&message);
-    let media = is_forward_media(&message);
 
-    let (msg, handle) = if req.force_reupload && media {
+    let (msg, handle) = if needs_reupload(&message, &recipient, req.force_reupload) {
         reupload_forward(&client, &recipient, &message, duration).await?
     } else {
         (forward_message(&message, duration, None)?, None)
     };
-    let sent = match deliver_media(
+    // Send once: another try after a lost ack could deliver it twice.
+    let sent = deliver_media(
         device,
         &client,
         &recipient,
@@ -438,31 +443,7 @@ pub async fn forward(
         &content,
         handle.as_deref(),
     )
-    .await
-    {
-        // A refusal of the send itself (pacing, 463) is not about the media.
-        Err(error)
-            if media
-                && !req.force_reupload
-                && error.status != axum::http::StatusCode::TOO_MANY_REQUESTS =>
-        {
-            match reupload_forward(&client, &recipient, &message, duration).await {
-                Ok((msg, handle)) => {
-                    deliver_media(
-                        device,
-                        &client,
-                        &recipient,
-                        msg,
-                        &content,
-                        handle.as_deref(),
-                    )
-                    .await
-                }
-                Err(_) => Err(error),
-            }
-        }
-        other => other,
-    }?;
+    .await?;
     Ok(GenericResponse {
         message_id: sent,
         status: format!(
@@ -471,4 +452,32 @@ pub async fn forward(
             server_time()
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reupload_only_when_forced_or_for_a_newsletter() {
+        let message = |media_type: &str| Message {
+            media_type: media_type.into(),
+            ..Default::default()
+        };
+        let user: Jid = "628222@s.whatsapp.net".parse().unwrap();
+        let channel: Jid = "120363000000000042@newsletter".parse().unwrap();
+        for (media_type, recipient, force, expected) in [
+            ("image", &user, false, false),
+            ("image", &user, true, true),
+            ("image", &channel, false, true),
+            ("", &user, true, false),
+            ("", &channel, false, false),
+        ] {
+            assert_eq!(
+                needs_reupload(&message(media_type), recipient, force),
+                expected,
+                "{media_type:?} to {recipient}, force {force}"
+            );
+        }
+    }
 }

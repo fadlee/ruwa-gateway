@@ -32,6 +32,7 @@
 
 | Tanggal | Keputusan | Alasan |
 |---|---|---|
+| 2026-12-22 | Forward media mengirim **tepat sekali**: upload ulang hanya sebelum kirim, bila `force_reupload` atau tujuan newsletter; kirim yang gagal langsung jadi error. Berlaku juga untuk `forwardMessage` WAHA (usecase sama) | GOWA `v10.8.0` `SendForward`: mencoba lagi setelah ack hilang bisa mengirim pesan dua kali. **Perubahan perilaku**: referensi media basi kini perlu `force_reupload: true` dari klien |
 | 2026-12-22 | Send pacing hanya di jalur `deliver_media` (semua `/send/*`, forward, jadwal) dan auto-reply; reaksi, edit, hapus, dan poll-vote tidak dihitung. Mode WAHA selalu tanpa pacing (`DeviceOptions.pacing: None`) | sama dengan GOWA (`sendAndStore` + `sendAutoReply`); WAHA tidak punya fitur ini |
 | 2026-12-22 | Ack yang tak datang dalam 5 dtk = "tidak pasti": tetap memakan jatah, tidak me-reset dan tidak menambah hitungan penolakan. Request yang dibatalkan klien di tengah kirim diperlakukan sama (`Drop` pada `Hold`) | API kita menganggap sukses setelah 5 dtk (GOWA menunggu lebih lama lalu error); nack yang datang lebih lambat dari itu tidak terhitung oleh pemutus 5 penolakan |
 | 2026-12-22 | Umur akun = kolom `devices.last_paired_jid` + `paired_at` (migrasi `000011`), bertahan saat logout; device lama memakai `created_at`. Jangan dipakai untuk memulihkan sesi | sama dengan GOWA: nomor yang sama tetap umurnya, nomor lain mulai dari hari 1 |
@@ -234,10 +235,15 @@
 
 ## Log
 
+### 2026-12-22 — Forward media tidak lagi mengirim ulang otomatis
+- `src/usecase/message/forward.rs`: `needs_reupload`; blok "gagal → upload ulang → kirim lagi" dihapus; forward media ke newsletter selalu upload ulang (sebelumnya hanya setelah gagal). Kontrak: deskripsi `/message/{message_id}/forward` di `openapi.yaml` `v10.8.0`.
+- Belum ada (beda dari GOWA): media yang sudah kedaluwarsa di server tidak diminta ulang ke HP saat upload ulang.
+- `cargo fmt`, `clippy --all-targets` bersih, `cargo test` lulus. Belum diuji dengan akun nyata.
+
 ### 2026-12-22 — GOWA `v10.8.0` Langkah 4: send pacing
 - `src/device/pacing.rs` (port `send_pacing.go`): jatah harian + percakapan baru per akun per hari UTC, jeda 15 menit setelah 5 penolakan berturut-turut, id pesan yang sama dihitung sekali, alias PN/LID digabung. Hitungan dipulihkan dari chat storage setelah restart (`src/storage/chat/pacing_ops.rs`, index parsial `idx_messages_outgoing`).
 - `ApiError.retry_after` → header `Retry-After` untuk 429. Scheduler: `Failure::Deferred` + `ScheduleStore::defer` (percobaan dan id pesan tetap); gagal membaca jatah → coba lagi 30 dtk.
-- Forward: penolakan 429 tidak lagi memicu upload ulang media. **Beda dari GOWA yang masih ada**: untuk error lain ruwa tetap upload ulang lalu mengirim sekali lagi; GOWA `v10.8.0` sengaja tidak, karena bisa terkirim dua kali.
+- Forward: penolakan 429 tidak lagi memicu upload ulang media (disempurnakan di entri di atas).
 - Test port dari `send_pacing_test.go` + config + storage + scheduler. `cargo fmt`, `clippy --all-targets` bersih, `cargo test` lulus (lib 387, http 72). **Belum diuji dengan akun nyata.**
 
 ### 2026-12-22 — GOWA `v10.8.0` Langkah 3: `POST /send/interactive`

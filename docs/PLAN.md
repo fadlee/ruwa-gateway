@@ -121,7 +121,7 @@ Acuan: release notes `v10.3.0`–`v10.8.0` + diff `docs/upstream/` `v10.2.0` →
   - [x] `POST /newsletter/create|mute|unmute`
   - [x] `/send/link` preview kustom (`preview_title|description|thumbnail_url`), styling status teks (`background_color|text_color|font`)
   - [x] `WHATSAPP_WEBHOOK_INCLUDE_RAW` (`payload.raw.info|message`; protojson via `prost-reflect` + `src/wa/whatsapp.desc`)
-- [x] Langkah 3 — `POST /send/interactive` (tombol, daftar, minta lokasi, carousel; node `<biz>` sama dengan GOWA) — diuji di HP 2026-12-22, kecuali grup
+- [x] Langkah 3 — `POST /send/interactive` (tombol, daftar, minta lokasi, carousel; node `<biz>` sama dengan GOWA) — diuji di HP 2026-12-22, di grup 2026-12-25
   - [x] `send_location` memakai node `<biz>` GOWA (fork SDK) — tampil di HP 2026-12-24
   - [x] Lepas fork SDK (PR upstream #2508 diterima) — 2026-12-25
   - [x] Carousel tampil di HP bila kartunya seragam (kartu campuran "tidak didukung" di Android)
@@ -129,8 +129,9 @@ Acuan: release notes `v10.3.0`–`v10.8.0` + diff `docs/upstream/` `v10.2.0` →
   - [x] Metadata webhook `message` lain: `media_info`, `conversion`, `referral` (juga `referral_metadata` di `/chat/{jid}/messages`), `forwarding_score`, `mentioned_jids`, `expiration`, `album`/`album_id`, `interactive_media`; `removed_reaction` di `message.reaction`; `speed_in_mps` + arah di `location`
   - [x] `group.info` lengkap: satu event per notifikasi dengan `changes` dan `changed_by`; `name`, `topic`, `picture`, `locked`, `announce`, `ephemeral`, `join_approval`, `invite_link`, `deleted`, `suspended`
   - [x] `device.disconnected` dengan `reason` `stream_replaced`, `connect_failure` (+ `code`, `message`), `client_outdated`
-- [x] Langkah 4 — send pacing: `WHATSAPP_SEND_PACING_*`, `429 SEND_PACING_LIMITED` + `Retry-After`, cooldown 15 menit setelah 5 penolakan; jadwal ditunda tanpa memakai jatah percobaan — belum diuji akun nyata
+- [x] Langkah 4 — send pacing: `WHATSAPP_SEND_PACING_*`, `429 SEND_PACING_LIMITED` + `Retry-After`, cooldown 15 menit setelah 5 penolakan; jadwal ditunda tanpa memakai jatah percobaan — diuji akun nyata 2026-12-25 (kecuali jatah percakapan baru)
 - [x] Langkah 5 — Blast (`/send/blasts*`, 7 path) + `sender_ref` di `/devices` — diuji akun nyata 2026-12-24 (teks, gambar, jeda, restart)
+- [x] Channel: `GET /newsletter/directory|message-updates`, webhook `newsletter.joined|left|mute` — diuji akun nyata 2026-12-25
 - Di luar scope: `/call/video` (butuh worker bertanda tangan GOWA), Postgres (`DB_URI`, `CHAT_STORAGE_URI`), media S3 (`MEDIA_STORAGE`, `S3_*`), Chatwoot
 
 ## Mode WAHA (`ruwa waha`)

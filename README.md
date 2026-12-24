@@ -15,13 +15,14 @@ The older name `rest` still works as an alias for `gowa`.
 Only one mode runs per process. Both modes share the same storage, so you can switch modes without
 scanning the QR code again (a GOWA `device_id` is a WAHA `session`).
 
-> **Status**: GOWA `v10.2.0` contract implemented, including native voice calls. WAHA mode
-> (contract `2026.11.1`) is covered except the out-of-scope parts listed below. Most endpoints have been
+> **Status**: GOWA `v10.8.0` contract implemented except the parts listed under
+> [Not supported](#not-supported-yet), including native voice calls and Blast. WAHA mode
+> (contract `2026.11.1`) is covered except the out-of-scope parts listed there. Most endpoints have been
 > tested against real accounts. See [docs/HANDOFF.md](docs/HANDOFF.md) for the detailed status.
 
 ## Comparison
 
-ruwa-gateway compared with the two projects whose APIs it implements (GOWA `v10.2.0`, WAHA `2026.11.1`).
+ruwa-gateway compared with the two projects whose APIs it implements (GOWA `v10.8.0`, WAHA `2026.11.1`).
 
 | | **ruwa-gateway** | **GOWA** | **WAHA** |
 |---|---|---|---|
@@ -34,6 +35,7 @@ ruwa-gateway compared with the two projects whose APIs it implements (GOWA `v10.
 | Webhooks | GOWA format (HMAC `X-Hub-Signature-256`) or WAHA format (HMAC SHA-512), with retries | GOWA format | WAHA format |
 | Web dashboard | gowa-ui (downloaded at startup) in GOWA mode | gowa-ui | WAHA dashboard |
 | Voice calls | Native (pure Rust, no external binary) | Yes (`v10.2.0`) | No |
+| Bulk sends from a CSV (Blast) | Yes, in GOWA mode | Yes (`v10.8.0`) | No |
 | Proxy per account | HTTP / SOCKS5 | Yes | Yes |
 | Chatwoot integration | No | Yes | Yes (apps) |
 | MCP server | No | Yes | Yes |
@@ -136,7 +138,8 @@ reused. Every env var also has a matching CLI flag (`ruwa-gateway gowa --help`).
 ## Not supported (yet)
 
 - Chatwoot, MCP server and MCP OAuth, passkey login, PostgreSQL backend.
-- GOWA: the `WHATSAPP_CHAT_STORAGE` setting.
+- GOWA: video calls (`/call/video`), S3 media storage (`MEDIA_STORAGE`), and the separate key and chat databases
+  (`DB_KEYS_URI`, `CHAT_STORAGE_URI`).
 - WAHA: Apps, API key management, MCP, screenshots, debug endpoints, buttons/lists.
 
 See [docs/PLAN.md](docs/PLAN.md) for the roadmap.
@@ -153,10 +156,16 @@ Archives follow GOWA's naming (`ruwa-gateway_<version>_<os>_<arch>.zip` plus `ch
 - `linux`: `amd64`, `arm64`, `armv7`, `386` (static musl, SQLite embedded)
 - `darwin`: `amd64`, `arm64`
 - `windows`: `amd64`, `386`
+- `android`: `arm64` (command-line binary, plus a debug APK of the wrapper app; see [android/README.md](android/README.md))
 
 A multi-arch Docker image (`linux/amd64`, `linux/arm64`, `linux/arm/v7`) is published to GHCR.
 `.github/workflows/release.yml` runs when a `vX.Y.Z` tag is pushed. The tag must match `version` in
 `Cargo.toml`.
+
+### Upgrading
+
+Back up the storage directory (`storages/`, or the `/data` volume in Docker) before you upgrade. The databases are
+migrated on the first start, and an older version may not work with a migrated database.
 
 ## Documentation
 

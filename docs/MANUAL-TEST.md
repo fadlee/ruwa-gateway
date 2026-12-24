@@ -47,8 +47,8 @@ amati log server untuk `WARN`/`ERROR`.
 
 ## 1. Pair & koneksi (sudah pernah lulus — cek ulang cepat)
 
-- [ ] `GET /app/login` → buka `qr_link`, scan dari A → `GET /app/status` → `is_logged_in: true`.
-- [ ] Restart server → sesi pulih tanpa scan; `GET /app/devices` menampilkan JID.
+- [ ] `GET /devices/default/login` → buka `qr_link`, scan dari A → `GET /devices/default/status` → `is_logged_in: true`.
+- [ ] Restart server → sesi pulih tanpa scan; `GET /devices` menampilkan JID.
 - [ ] Log menyebut `own presence set` (presence on connect) tanpa error.
 - [ ] **History sync** setelah pair: beberapa menit kemudian `GET /chats` berisi chat dengan nama (bukan hanya nomor).
 
@@ -166,7 +166,7 @@ j $B/group -d "{\"title\":\"Uji ruwa\",\"participants\":[\"$PB\"]}"
 - [ ] **Label** (butuh WhatsApp Business): buat/ubah/hapus label → `label.edit`; beri/lepas label ke chat → `label.association`.
 - [ ] **Direktori channel**: `GET /newsletter/directory?country_codes=ID&limit=5` → daftar channel; ulangi dengan `cursor=<next_cursor>` → isi berbeda. `?search_text=berita` → hasil sesuai nama.
 - [ ] **Hitungan channel**: ambil `server_id` dari `/newsletter/messages`, lalu `GET /newsletter/message-updates?newsletter_id=…&after=<server_id terkecil>` → `forwards_count` dan `reaction_counts` tanpa isi pesan.
-- [ ] **Event channel**: ikuti, bisukan, bunyikan, dan berhenti ikuti satu channel dari HP lalu dari API → `newsletter.joined|mute|left`, satu kali per aksi.
+- [x] **Event channel**: ikuti, bisukan, bunyikan, dan berhenti ikuti satu channel dari HP lalu dari API → `newsletter.joined|mute|left`, satu kali per aksi.
 - [ ] **Presence pulse**: set `WHATSAPP_PRESENCE_PULSE_INTERVAL=2m` `…_DURATION=30s` + `PRESENCE_ON_CONNECT=unavailable`
       → log `own presence set` available lalu unavailable sesuai jadwal.
 - [ ] `device.temporary_ban` / `device.reachout_timelock`: sulit dipancing — cukup pastikan tidak ada error di log.
@@ -178,8 +178,8 @@ j $B/group -d "{\"title\":\"Uji ruwa\",\"participants\":[\"$PB\"]}"
 - [ ] `PATCH`/webhook per device (`/devices/{id}/webhook`) mengalihkan event akun itu saja.
 - [ ] **Logout dari HP** (Perangkat tertaut → keluarkan) → webhook `device.logged_out`, sesi dibersihkan, `/ws`
       menerima `DEVICE_LOGGED_OUT`.
-- [ ] `GET /app/logout` (logout dari server) **tidak** mengirim `device.logged_out`.
-- [ ] Setelah logout, `GET /app/login` bisa pair ulang tanpa sisa sesi lama.
+- [ ] `POST /devices/{id}/logout` (logout dari server) **tidak** mengirim `device.logged_out`.
+- [ ] Setelah logout, `GET /devices/{id}/login` bisa pair ulang tanpa sisa sesi lama.
 
 ---
 
@@ -209,10 +209,10 @@ j "$B/send/schedules?status=active"
 Start dengan `WHATSAPP_SEND_PACING_ENABLED=true WHATSAPP_SEND_PACING_DAILY_LIMITS=3 WHATSAPP_SEND_PACING_NEW_CHAT_LIMITS=1`.
 Pesan yang dikirim dari HP hari ini (UTC) ikut dihitung.
 
-- [ ] Kiriman ke-4 → `429 SEND_PACING_LIMITED`, header `Retry-After`, `results.retry_after`; tidak sampai di HP B.
-- [ ] Restart server → tetap ditolak (jatah tidak kembali).
+- [x] Kiriman ke-4 → `429 SEND_PACING_LIMITED`, header `Retry-After`, `results.retry_after`; tidak sampai di HP B.
+- [x] Restart server → tetap ditolak (jatah tidak kembali).
 - [ ] Kontak baru kedua hari itu ditolak, balasan ke chat lama tetap jalan.
-- [ ] Kirim terjadwal saat jatah habis → status tetap `active`, `attempts` tidak naik, `next_run_at` = tengah malam UTC.
+- [x] Kirim terjadwal saat jatah habis → status tetap `active`, `attempts` tidak naik, `next_run_at` = tengah malam UTC.
 
 ## 12. Blast (`/send/blasts*`)
 

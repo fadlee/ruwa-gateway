@@ -13,10 +13,13 @@ pub mod poll;
 mod receipt;
 
 pub use device::{
-    connect_failure_reason, device_envelope, disconnected_payload, logged_out_payload,
-    paired_payload, reachout_timelock_payload, temp_ban_reason, temporary_ban_payload,
+    connect_failure_payload, connect_failure_reason, device_envelope, disconnected_payload,
+    logged_out_payload, paired_payload, reachout_timelock_payload, temp_ban_reason,
+    temporary_ban_payload,
 };
-pub use group::{group_info_envelope, group_joined_envelope, group_participants_envelope};
+pub use group::{
+    group_info_envelope, group_joined_envelope, group_participants_envelope, group_picture_envelope,
+};
 pub(crate) use message::is_status;
 pub use message::{DeletedView, message_deleted_envelope, message_payload};
 pub use misc::{

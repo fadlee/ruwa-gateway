@@ -116,3 +116,13 @@ pub fn disconnected_payload(reason: &str, auto_reconnect: bool) -> Value {
         "auto_reconnect": auto_reconnect,
     })
 }
+
+/// WhatsApp refused the connection with a code GOWA does not handle.
+pub fn connect_failure_payload(code: i32, message: Option<&str>) -> Value {
+    let mut v = disconnected_payload("connect_failure", false);
+    v["code"] = code.into();
+    if let Some(message) = message.filter(|m| !m.is_empty()) {
+        v["message"] = message.into();
+    }
+    v
+}

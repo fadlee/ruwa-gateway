@@ -68,10 +68,15 @@ const KINDS: &[EventKind] = &[
     EventKind::ChatPresence,
     EventKind::TemporaryBan,
     EventKind::StreamReplaced,
+    EventKind::ConnectFailure,
+    EventKind::ClientOutdated,
     EventKind::HistorySync,
     EventKind::ArchiveUpdate,
     EventKind::ContactUpdate,
     EventKind::GroupUpdate,
+    EventKind::PictureUpdate,
+    // Raw stanzas: the only place a group change is still in one piece.
+    EventKind::Notification,
     EventKind::IncomingCall,
     EventKind::Presence,
     EventKind::DeleteMessageForMeUpdate,
@@ -273,14 +278,8 @@ async fn handle(
             tracing::info!(device = %device.id(), reason = ?d.reason, "disconnected");
             voip.clear_device(device.id());
             if !device.local_logout.load(Ordering::SeqCst) {
-                let env = events::device_envelope(
-                    events::DEVICE_DISCONNECTED,
-                    device.id(),
-                    device.jid().as_deref(),
-                    events::disconnected_payload("connection_lost", device.has_session()),
-                    super::now(),
-                );
-                webhook.send(events::DEVICE_DISCONNECTED, env, &device.webhook());
+                let payload = events::disconnected_payload("connection_lost", device.has_session());
+                send_disconnected(device, webhook, payload);
             }
         }
         Event::LoggedOut(out) => {
@@ -698,8 +697,50 @@ async fn handle(
         Event::GroupUpdate(update) => {
             group_update(device, update, webhook, media).await;
         }
+        Event::Notification(node) if webhook.enabled() => {
+            use crate::wa::sdk::wacore::stanza::groups::GroupNotification;
+            let node = node.get();
+            if node.get_attr("type").is_none_or(|t| t.as_str() != "w:gp2") {
+                return;
+            }
+            let (Some(client), Some(n)) =
+                (device.client(), GroupNotification::try_from_node_ref(node))
+            else {
+                return;
+            };
+            let resolver = ClientResolver::new(client, media.clone(), device);
+            let account = device.jid().unwrap_or_default();
+            if let Some(env) = events::group_info_envelope(&resolver, &n, &account).await {
+                send_group_info(device, webhook, env);
+            }
+        }
+        Event::PictureUpdate(update) if webhook.enabled() => {
+            let Some(client) = device.client() else {
+                return;
+            };
+            let resolver = ClientResolver::new(client, media.clone(), device);
+            let account = device.jid().unwrap_or_default();
+            if let Some(env) = events::group_picture_envelope(&resolver, update, &account).await {
+                send_group_info(device, webhook, env);
+            }
+        }
+        // whatsmeow does not report a failure it reconnects from by itself.
+        Event::ConnectFailure(failure) if !failure.reason.should_reconnect() => {
+            let (code, message) = (failure.reason.code(), failure.message.as_deref());
+            tracing::warn!(device = %device.id(), code, ?message, "connection refused");
+            let payload = events::connect_failure_payload(code, message);
+            send_disconnected(device, webhook, payload);
+        }
+        Event::ClientOutdated(_) => {
+            tracing::error!(device = %device.id(), "WhatsApp rejected this client version; update ruwa");
+            let payload = events::disconnected_payload("client_outdated", false);
+            send_disconnected(device, webhook, payload);
+        }
         Event::StreamReplaced(_) => {
             tracing::warn!(device = %device.id(), "stream replaced by another client");
+            voip.clear_device(device.id());
+            let payload = events::disconnected_payload("stream_replaced", false);
+            send_disconnected(device, webhook, payload);
             hub.publish(
                 "DEVICE_STREAM_REPLACED",
                 "Device connection was replaced by another client using the same session",
@@ -957,12 +998,8 @@ async fn group_update(
             )
             .await,
         )),
-        A::Subject {
-            subject,
-            subject_owner,
-            subject_owner_pn,
-            ..
-        } => {
+        // Its webhook is built from the whole notification.
+        A::Subject { subject, .. } => {
             if let Err(error) = device
                 .chats()
                 .rename_chat(
@@ -974,14 +1011,6 @@ async fn group_update(
             {
                 tracing::warn!(device = %device.id(), %error, "failed to rename group chat");
             }
-            let set_by = subject_owner
-                .as_ref()
-                .map(|o| (o, subject_owner_pn.as_ref()));
-            sent.push((
-                events::GROUP_INFO,
-                events::group_info_envelope(&resolver, group, subject, set_by, &device_id, ts)
-                    .await,
-            ));
         }
         _ => {}
     }
@@ -1019,6 +1048,26 @@ fn incoming(inbound: &InboundMessage) -> IncomingMessage {
 /// The account's own JID (non-AD phone number).
 pub(super) fn own_jid(client: &Client) -> Option<Jid> {
     client.pn().map(|pn| pn.to_non_ad())
+}
+
+fn send_disconnected(device: &DeviceInstance, webhook: &Dispatcher, payload: Value) {
+    let env = events::device_envelope(
+        events::DEVICE_DISCONNECTED,
+        device.id(),
+        device.jid().as_deref(),
+        payload,
+        super::now(),
+    );
+    webhook.send(events::DEVICE_DISCONNECTED, env, &device.webhook());
+}
+
+fn send_group_info(
+    device: &DeviceInstance,
+    webhook: &Dispatcher,
+    mut env: serde_json::Map<String, Value>,
+) {
+    add_session_id(device, &mut env);
+    webhook.send(events::GROUP_INFO, env, &device.webhook());
 }
 
 /// GOWA `queueRestrictedBlasts`.

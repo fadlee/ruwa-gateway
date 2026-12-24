@@ -637,42 +637,200 @@ async fn group_participants_events() {
     }
 }
 
-#[tokio::test]
-async fn group_name_change() {
-    let r = FakeResolver::new(&[("251556368777322", "6289685000000")]);
-    let group = jid("120363402106@g.us");
-    let owner = jid("251556368777322@lid");
-    let actual = v10(
-        group_info_envelope(
-            &r,
-            &group,
-            "Project Team",
-            Some((&owner, None)),
-            "my-device",
-            secs("2025-07-28T10:35:00Z"),
-        )
-        .await,
-        "628123456789@s.whatsapp.net",
-    );
-    assert_eq!(actual["event"], "group.info");
-    assert_eq!(actual["device_id"], "my-device");
-    assert_eq!(actual["device_jid"], "628123456789@s.whatsapp.net");
-    assert_eq!(actual["payload"]["name"], "Project Team");
-    assert_eq!(
-        actual["payload"]["name_set_by"],
-        "6289685000000@s.whatsapp.net"
-    );
+mod group_info {
+    use super::*;
+    use crate::wa::sdk::{
+        NodeBuilder,
+        wacore::{stanza::groups::GroupNotification, types::events::PictureUpdate},
+        wacore_binary::Node,
+    };
 
-    // The phone-number alias wins; no renamer → field omitted.
-    let pn = jid("6289111111111@s.whatsapp.net");
-    let with_pn = group_info_envelope(&r, &group, "X", Some((&owner, Some(&pn))), "", 0).await;
-    assert_eq!(
-        with_pn["payload"]["name_set_by"],
-        "6289111111111@s.whatsapp.net"
+    const GROUP: &str = "120363402106@g.us";
+    const LID: &str = "251556368777322@lid";
+    const DEVICE: &str = "628123456789@s.whatsapp.net";
+
+    fn resolver() -> FakeResolver {
+        FakeResolver::new(&[("251556368777322", "6289685000000")])
+    }
+
+    fn tag(name: &'static str) -> NodeBuilder {
+        NodeBuilder::new(name)
+    }
+
+    /// The payload for one `w:gp2` stanza changed by `LID`.
+    async fn payload(children: Vec<Node>) -> Option<Value> {
+        let node = tag("notification")
+            .attr("type", "w:gp2")
+            .attr("from", GROUP)
+            .attr("participant", LID)
+            .attr("t", secs("2026-12-10T08:00:00Z").to_string())
+            .children(children)
+            .build();
+        let n = GroupNotification::try_from_node_ref(&node.as_node_ref()).unwrap();
+        let env = group_info_envelope(&resolver(), &n, DEVICE).await?;
+        Some(v10(env, DEVICE))
+    }
+
+    #[tokio::test]
+    async fn settings_changed_together_are_one_event() {
+        let actual = payload(vec![
+            tag("ephemeral").attr("expiration", "86400").build(),
+            tag("announcement").build(),
+        ])
+        .await
+        .unwrap();
+        let mut expected = doc_example("Group Settings Change");
+        expected["payload"]["chat_id"] = GROUP.into();
+        expected["payload"]["changed_by"] = "6289685000000@s.whatsapp.net".into();
+        assert_matches_doc(&actual, &expected);
+    }
+
+    #[tokio::test]
+    async fn name_change() {
+        let subject = |owner_pn: Option<&str>| {
+            let mut node = tag("subject")
+                .attr("subject", "Project Team")
+                .attr("s_o", LID)
+                .attr("s_t", "1753698900");
+            if let Some(pn) = owner_pn {
+                node = node.attr("s_o_pn", pn);
+            }
+            node.build()
+        };
+        let mut actual = payload(vec![subject(None)]).await.unwrap();
+        let by = "6289685000000@s.whatsapp.net";
+        assert_eq!(take(&mut actual, "changes"), json!(["name"]));
+        assert_eq!(take(&mut actual, "changed_by"), by);
+        let mut expected = doc_example_n("Group Settings Change", 1);
+        expected["payload"]["chat_id"] = GROUP.into();
+        expected["payload"]["name_set_by"] = by.into();
+        expected["timestamp"] = actual["timestamp"].clone();
+        assert_matches_doc(&actual, &expected);
+
+        // The phone number WhatsApp sent wins.
+        let pn = "6289111111111@s.whatsapp.net";
+        let actual = payload(vec![subject(Some(pn))]).await.unwrap();
+        assert_eq!(actual["payload"]["name_set_by"], pn);
+    }
+
+    #[tokio::test]
+    async fn each_setting() {
+        let by = "6289685000000@s.whatsapp.net";
+        let body = tag("body").string_content("Rules").build();
+        let state = |s: &'static str| tag("group_join").attr("state", s).build();
+        for (node, change, fields) in [
+            (
+                tag("description").attr("id", "1").children([body]),
+                "topic",
+                json!({"topic": "Rules", "topic_deleted": false, "topic_set_by": by}),
+            ),
+            (
+                tag("description")
+                    .attr("id", "1")
+                    .children([tag("delete").build()]),
+                "topic",
+                json!({"topic": "", "topic_deleted": true, "topic_set_by": by}),
+            ),
+            (tag("locked"), "locked", json!({"locked": true})),
+            (tag("unlocked"), "locked", json!({"locked": false})),
+            (
+                tag("not_announcement"),
+                "announce",
+                json!({"announce": false}),
+            ),
+            (
+                tag("not_ephemeral"),
+                "ephemeral",
+                json!({"disappearing_timer": 0}),
+            ),
+            (
+                tag("membership_approval_mode").children([state("on")]),
+                "join_approval",
+                json!({"join_approval_required": true}),
+            ),
+            (
+                tag("membership_approval_mode").children([state("off")]),
+                "join_approval",
+                json!({"join_approval_required": false}),
+            ),
+            (
+                tag("invite").attr("code", "AbC"),
+                "invite_link",
+                json!({"invite_link": "https://chat.whatsapp.com/AbC"}),
+            ),
+            (
+                tag("delete").attr("reason", "admin"),
+                "deleted",
+                json!({"deleted": true, "delete_reason": "admin"}),
+            ),
+            (tag("suspended"), "suspended", json!({"suspended": true})),
+            (tag("unsuspended"), "suspended", json!({"suspended": false})),
+        ] {
+            let actual = payload(vec![node.build()]).await.unwrap();
+            let mut expected = fields;
+            expected["chat_id"] = GROUP.into();
+            expected["changes"] = json!([change]);
+            expected["changed_by"] = by.into();
+            assert_eq!(actual["payload"], expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn participants_alone_are_not_a_setting() {
+        let member = tag("participant").attr("jid", LID).build();
+        let add = tag("add").children([member]).build();
+        assert!(payload(vec![add]).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn photo() {
+        let update = |target: &str, removed: bool| {
+            PictureUpdate::builder()
+                .jid(jid(target))
+                .author(jid(LID))
+                .timestamp(crate::wa::sdk::Timestamp::from_secs(0).unwrap())
+                .removed(removed)
+                .picture_id("1700000000".to_owned())
+                .build()
+        };
+        let r = resolver();
+        let set = group_picture_envelope(&r, &update(GROUP, false), DEVICE).await;
+        assert_eq!(
+            set.unwrap()["payload"],
+            json!({
+                "chat_id": GROUP,
+                "changes": ["picture"],
+                "picture_removed": false,
+                "picture_id": "1700000000",
+                "changed_by": "6289685000000@s.whatsapp.net",
+            })
+        );
+        let removed = group_picture_envelope(&r, &update(GROUP, true), DEVICE).await;
+        let removed = removed.unwrap();
+        assert_eq!(removed["payload"]["picture_removed"], true);
+        assert!(removed["payload"].get("picture_id").is_none());
+        let user = group_picture_envelope(&r, &update(DEVICE, false), DEVICE).await;
+        assert!(user.is_none());
+    }
+}
+
+#[test]
+fn device_disconnected() {
+    let env = device_envelope(
+        DEVICE_DISCONNECTED,
+        "org_2",
+        Some("628123456789@s.whatsapp.net"),
+        disconnected_payload("connection_lost", true),
+        secs("2026-12-10T08:00:00Z"),
     );
-    assert!(with_pn.get("device_id").is_none());
-    let none = group_info_envelope(&r, &group, "X", None, "d", 0).await;
-    assert!(none["payload"].get("name_set_by").is_none());
+    let expected = doc_example("Device Paired, Connected, and Disconnected");
+    assert_matches_doc(&Value::Object(env), &expected);
+    assert_eq!(
+        connect_failure_payload(418, Some("no")),
+        json!({"reason": "connect_failure", "auto_reconnect": false, "code": 418, "message": "no"})
+    );
+    let silent = connect_failure_payload(400, None);
+    assert!(silent.get("message").is_none());
 }
 
 #[test]

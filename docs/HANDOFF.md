@@ -22,7 +22,7 @@
 
 ## Langkah berikutnya
 
-0. Selisih webhook terhadap GOWA `v10.8.0` yang tersisa: rincian `group.info` dan alasan `device.disconnected` (lihat `PLAN.md`).
+0. Uji akun nyata webhook baru (2026-12-24): album, pesan diteruskan, reaksi dihapus, dan tiap pengaturan grup (nama, deskripsi, foto, kunci, izin kirim, pesan sementara, persetujuan, reset tautan) di grup uji.
 1. Usulkan patch SDK (`<biz>` pemanggil menggantikan turunan) ke upstream `oxidezap/whatsapp-rust` supaya fork bisa dilepas.
 2. Sisa uji akun nyata GOWA v10.8.0: send pacing (`MANUAL-TEST.md` §11), hapus chat, buat newsletter, poll buatan HP B (dekripsi dengan creator LID), interactive ke grup; ikon mute channel (lihat Log 2026-12-22). Bersihkan sisa uji: label `ruwa-uji-2`, mute chat sendiri, mute channel uji. Sisa Blast (`MANUAL-TEST.md` §12): batal, video/file, dan server mati saat pesan sedang dikirim. `/send/interactive` juga dasar untuk ide mode `ruwa waba`.
 3. WAHA: cek timelock aktif bila akun uji suatu saat kena 463.
@@ -243,6 +243,12 @@
 - **WAHA tahap 4**: `server/stop` mengirim SIGTERM (graceful, keluar paksa 10 dtk kemudian) atau SIGKILL (`force`) ke proses sendiri setelah 1 dtk; di build test tidak melakukan apa-apa. Flag autostart sesi tidak diubah, jadi supervisor (Docker) yang menyalakan ulang akan memulihkan sesi. `server/environment` menampilkan nilai env apa adanya, termasuk `WAHA_API_KEY` (sama dengan WAHA; butuh API key). `config.proxy.scheme` sesi kini dihormati (sebelumnya selalu `http`). Probe `connect` tidak memakai kredensial; `http|exit-ip` mengambil maksimal 16 KB body. Rute `media/convert/*` memakai `WorkingSessionParam` → sesi tak ada = 422 (bukan 404). `timeEnforcementEnds` `0` dari SDK → `null` (GOWS `omitzero`). Perubahan capping (termasuk ke `NONE`) menerbitkan ulang WORKING, sama dengan `MessageCappingTracker`.
 
 ## Log
+
+### 2026-12-24 — `group.info` lengkap dan alasan `device.disconnected`
+- `group.info` dibangun dari stanza mentah `w:gp2` (`Event::Notification` + `GroupNotification::try_from_node_ref`), bukan dari `Event::GroupUpdate`: SDK memecah satu notifikasi menjadi satu event per perubahan, sedangkan GOWA mengirim satu `group.info` dengan daftar `changes`. Foto grup lewat `Event::PictureUpdate`. `GroupUpdate` tetap dipakai untuk `group.participants`, `group.joined`, dan ganti nama chat.
+- `device.disconnected` kini juga untuk `stream_replaced`, `connect_failure`, dan `client_outdated`. Kegagalan 500/503 tidak dikirim sebagai `connect_failure` karena SDK menyambung ulang sendiri (sama dengan whatsmeow); yang terkirim `connection_lost`.
+- **Perubahan perilaku**: `group.info` ganti nama kini juga membawa `changes` dan `changed_by`; perubahan pengaturan lain yang dulu diam kini mengirim webhook. Mode WAHA: `ConnectFailure` dan `ClientOutdated` sudah ditangani di `src/waha/events.rs` tetapi event-nya tidak pernah didaftarkan; kini sesi menjadi `FAILED` (500/503 tidak).
+- Golden test dari contoh "Group Settings Change" dan "Device Paired, Connected, and Disconnected".
 
 ### 2026-12-24 — Metadata webhook `message`
 - `src/wa/metadata.rs`: `referral`, `conversion`, `media_info`, `album_id`; `src/events/message.rs` menambah `album`, `forwarding_score`, `mentioned_jids`, `expiration`, `interactive_media` (hanya saat unduh otomatis aktif, satu path per header termasuk tiap kartu carousel). Golden test dari contoh "Media Album", "Meta Ads Referral", dan "Conversion Attribution and Media Metadata".

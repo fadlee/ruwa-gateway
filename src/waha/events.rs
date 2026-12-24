@@ -92,7 +92,9 @@ fn on_event(waha: &Arc<Waha>, session: &Arc<Session>, event: &Event) {
         Event::TemporaryBan(ban) => failed(waha, session, &format!("TemporaryBan: {ban:?}")),
         Event::StreamReplaced(_) => failed(waha, session, "StreamReplaced"),
         Event::ClientOutdated(_) => failed(waha, session, "ClientOutdated"),
-        Event::ConnectFailure(f) => failed(waha, session, &format!("ConnectFailure: {f:?}")),
+        Event::ConnectFailure(f) if !f.reason.should_reconnect() => {
+            failed(waha, session, &format!("ConnectFailure: {f:?}"))
+        }
         Event::Receipt(r) => on_receipt(waha, session, r),
         Event::Presence(p) => {
             let from = p.from.to_string();

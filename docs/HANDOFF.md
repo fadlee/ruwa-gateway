@@ -248,6 +248,7 @@
 ### 2026-12-25 — Build macOS rilis dalam satu job
 - `release.yml`: job `macos` menggantikan `darwin_amd64` + `darwin_arm64`; `docker` dan `release` tetap menunggu semua build. Paket diperiksa sebelum diunggah: arsitektur lewat `lipo -archs`, dan versi dengan menjalankan binary arm64. Artifact workflow kini `binary-darwin` (berisi dua zip); isi halaman rilis tidak berubah.
 - Skrip pengemasan disimulasikan lokal (normal, arsitektur salah, versi salah) dan lolos `actionlint` (hanya saran gaya).
+- Latihan `workflow_dispatch` dari branch: semua platform + image Docker lulus sekali jalan; kedua zip macOS diperiksa dari unduhan. Job macOS 28 menit **tanpa cache** (dua job lama 8–10 menit dengan cache). Cache hanya terbaca oleh tag bila dibuat di `main`, jadi jalankan latihan di `main` sebelum memasang tag.
 
 ### 2026-12-25 — Rilis `v0.3.0`
 - Naik minor: kontrak GOWA `v10.8.0` (Blast, interactive, send pacing, labels, poll, channel, webhook lengkap), pencarian channel WAHA, SDK v0.9.0+. Perubahan perilaku: flag `--account-validation` dan `--webhook-retry-delay` ditolak, `order.title`, `group.info` dengan `changes`, forward media tepat sekali, migrasi DB satu arah (cadangkan `storages/` dulu).

@@ -9,7 +9,7 @@ use super::{
     IncomingMessage, MESSAGE, MESSAGE_DELETED, MESSAGE_EDITED, MESSAGE_REACTION, MESSAGE_REVOKED,
     MediaRef, Resolver, envelope, from_fields, normalize, rfc3339,
 };
-use crate::wa::{self, Jid, message as msgx, proto};
+use crate::wa::{self, Jid, business, message as msgx, proto};
 
 /// Build `(event_name, payload)` for a message (GOWA `buildEventPayload`).
 pub async fn message_payload<R: Resolver>(
@@ -93,15 +93,25 @@ pub async fn message_payload<R: Resolver>(
         return (MESSAGE_REACTION, p);
     }
 
-    // Body: text, else media caption (GOWA `buildMessageBody`).
-    if let Some(body) = msgx::text(msg).or_else(|| msgx::caption(msg)) {
-        p.insert("body".into(), replace_lid_mentions(r, body).await.into());
+    // Body: text, else the rendered business message or reply, else media
+    // caption (GOWA `buildMessageBody`).
+    let body = msgx::text(msg)
+        .map(str::to_owned)
+        .or_else(|| business::text(msg))
+        .or_else(|| msgx::caption(msg).map(str::to_owned));
+    if let Some(body) = body {
+        p.insert("body".into(), replace_lid_mentions(r, &body).await.into());
     }
     if let Some(ci) = msgx::context_info(msg) {
         if let Some(id) = ci.stanza_id.as_deref().filter(|s| !s.is_empty()) {
             p.insert("replied_to_id".into(), id.into());
         }
-        if let Some(quoted) = ci.quoted_message.as_option().and_then(msgx::any_text) {
+        if let Some(quoted) = ci
+            .quoted_message
+            .as_option()
+            .map(msgx::extract_text)
+            .filter(|t| !t.is_empty())
+        {
             p.insert("quoted_body".into(), quoted.into());
         }
         if let Some(sender) = ci
@@ -148,6 +158,7 @@ pub async fn message_payload<R: Resolver>(
     let download = r.auto_download() && !(r.ignore_status_media() && is_status(&m.chat));
     media_fields(r, download, msg, &mut p).await;
     other_types(msg, &mut p);
+    business_types(msg, &mut p);
     if let Some(poll) = super::poll::prepare(r, m).await {
         if !p.contains_key("body") {
             p.insert("body".into(), poll.body().into());
@@ -301,21 +312,20 @@ fn contact_json(c: &proto::message::ContactMessage) -> Value {
     v
 }
 
-/// Go `encoding/json` of a proto struct: camelCase keys, empty fields omitted.
-fn insert_some<T: serde::Serialize>(v: &mut Map<String, Value>, key: &str, value: Option<T>) {
+/// Set `key` when the proto field is present, explicit zeroes included
+/// (GOWA `putWebhookField`).
+fn insert_some<T: Into<Value>>(v: &mut Map<String, Value>, key: &str, value: Option<T>) {
     if let Some(value) = value {
-        let value = json!(value);
-        let empty = matches!(&value, Value::String(s) if s.is_empty())
-            || value == json!(0)
-            || value == json!(0.0)
-            || value == json!(false);
-        if !empty {
-            v.insert(key.into(), value);
-        }
+        v.insert(key.into(), value.into());
     }
 }
 
-/// GOWA v10 `buildOtherMessageTypes` (contact, contacts array, locations, list, order).
+/// Set `key` when the string is not empty (GOWA `putNonEmptyString`).
+fn insert_filled(v: &mut Map<String, Value>, key: &str, value: &Option<String>) {
+    insert_some(v, key, value.clone().filter(|s| !s.is_empty()));
+}
+
+/// GOWA v10 `buildOtherMessageTypes` (contact, contacts array, locations).
 fn other_types(msg: &proto::Message, p: &mut Map<String, Value>) {
     if let Some(c) = msg.contact_message.as_option() {
         p.insert("contact".into(), contact_json(c));
@@ -352,54 +362,120 @@ fn other_types(msg: &proto::Message, p: &mut Map<String, Value>) {
         insert_some(&mut v, "time_offset", l.time_offset);
         p.insert("live_location".into(), Value::Object(v));
     }
+}
+
+/// The WhatsApp Business part of GOWA `buildOtherMessageTypes`, plus
+/// `interactive_reply` from `addMessageMetadataFields`.
+fn business_types(msg: &proto::Message, p: &mut Map<String, Value>) {
     if let Some(l) = msg.list_message.as_option() {
-        let mut v = Map::new();
-        insert_some(&mut v, "title", l.title.clone());
-        insert_some(&mut v, "description", l.description.clone());
-        insert_some(&mut v, "button_text", l.button_text.clone());
-        insert_some(&mut v, "footer_text", l.footer_text.clone());
-        if let Some(lt) = l.list_type {
-            use crate::wa::sdk::protobuf::Enumeration;
-            v.insert("list_type".into(), (lt.to_i32()).into());
+        p.insert("list".into(), list_json(l));
+    }
+    if let Some(o) = msg.order_message.as_option() {
+        let v = order_json(o);
+        if !v.is_empty() {
+            p.insert("order".into(), Value::Object(v));
         }
+    }
+    let objects = [
+        ("template", business::template(msg).map(|v| json!(v))),
+        ("buttons", business::buttons(msg).map(|v| json!(v))),
+        ("product", business::product(msg).map(|v| json!(v))),
+        ("selection", business::selection(msg).map(|v| json!(v))),
+        (
+            "interactive_reply",
+            business::interactive_reply(msg).map(|v| json!(v)),
+        ),
+        (
+            "interactive",
+            msg.interactive_message
+                .as_option()
+                .map(|im| business::interactive_summary(im).into()),
+        ),
+    ];
+    for (key, value) in objects {
+        insert_some(p, key, value);
+    }
+}
+
+/// GOWA `buildWebhookList`.
+fn list_json(l: &proto::message::ListMessage) -> Value {
+    use crate::wa::sdk::protobuf::Enumeration;
+    let mut v = Map::new();
+    insert_some(&mut v, "title", l.title.clone());
+    insert_some(&mut v, "description", l.description.clone());
+    insert_some(&mut v, "button_text", l.button_text.clone());
+    insert_some(&mut v, "footer_text", l.footer_text.clone());
+    insert_some(&mut v, "list_type", l.list_type.map(|t| t.to_i32()));
+    if !l.sections.is_empty() {
         let sections: Vec<Value> = l
             .sections
             .iter()
             .map(|s| {
-                let rows: Vec<Value> = s
+                let rows: Vec<business::Row> = s
                     .rows
                     .iter()
-                    .map(|r| {
-                        let mut rm = Map::new();
-                        insert_some(&mut rm, "id", r.row_id.clone());
-                        insert_some(&mut rm, "title", r.title.clone());
-                        insert_some(&mut rm, "description", r.description.clone());
-                        Value::Object(rm)
+                    .map(|row| business::Row {
+                        id: row.row_id.clone().unwrap_or_default(),
+                        title: row.title.clone().unwrap_or_default(),
+                        description: row.description.clone().unwrap_or_default(),
                     })
                     .collect();
-                json!({
-                    "title": s.title.clone().unwrap_or_default(),
-                    "rows": rows,
-                })
+                json!({ "title": s.title.clone().unwrap_or_default(), "rows": rows })
             })
             .collect();
-        if !sections.is_empty() {
-            v.insert("sections".into(), Value::Array(sections));
+        v.insert("sections".into(), sections.into());
+    }
+    if let Some(info) = l.product_list_info.as_option() {
+        let mut products = Map::new();
+        insert_some(
+            &mut products,
+            "business_owner_jid",
+            info.business_owner_jid.clone(),
+        );
+        if let Some(header) = info.header_image.as_option() {
+            insert_some(
+                &mut products,
+                "header_product_id",
+                header.product_id.clone(),
+            );
         }
-        p.insert("list".into(), Value::Object(v));
+        let sections: Vec<Value> = info
+            .product_sections
+            .iter()
+            .map(|s| {
+                let ids: Vec<String> = s
+                    .products
+                    .iter()
+                    .map(|p| p.product_id.clone().unwrap_or_default())
+                    .collect();
+                json!({ "title": s.title.clone().unwrap_or_default(), "product_ids": ids })
+            })
+            .collect();
+        products.insert("product_sections".into(), sections.into());
+        v.insert("product_list_info".into(), Value::Object(products));
     }
-    if let Some(o) = msg.order_message.as_option() {
-        let mut v = Map::new();
-        insert_some(&mut v, "order_id", o.order_id.clone());
-        insert_some(&mut v, "item_count", o.item_count);
-        insert_some(&mut v, "currency", o.total_currency_code.clone());
-        insert_some(&mut v, "message", o.message.clone());
-        insert_some(&mut v, "order_title", o.order_title.clone());
-        insert_some(&mut v, "seller_jid", o.seller_jid.clone());
-        insert_some(&mut v, "token", o.token.clone());
-        insert_some(&mut v, "total_amount_1000", o.total_amount1000);
-        p.insert("order".into(), Value::Object(v));
+    Value::Object(v)
+}
+
+/// GOWA `ExtractOrder`.
+fn order_json(o: &proto::message::OrderMessage) -> Map<String, Value> {
+    use crate::wa::sdk::protobuf::Enumeration;
+    let mut v = Map::new();
+    insert_filled(&mut v, "order_id", &o.order_id);
+    insert_filled(&mut v, "title", &o.order_title);
+    insert_filled(&mut v, "message", &o.message);
+    insert_some(&mut v, "item_count", o.item_count);
+    insert_some(&mut v, "total_amount_1000", o.total_amount1000);
+    insert_some(&mut v, "status", o.status.map(|s| s.to_i32()));
+    insert_some(&mut v, "surface", o.surface.map(|s| s.to_i32()));
+    insert_filled(&mut v, "catalog_type", &o.catalog_type);
+    if let Some(key) = o.order_request_message_id.as_option() {
+        insert_filled(&mut v, "order_request_message_id", &key.id);
     }
+    insert_filled(&mut v, "currency", &o.total_currency_code);
+    insert_filled(&mut v, "seller_jid", &o.seller_jid);
+    insert_filled(&mut v, "token", &o.token);
+    v
 }
 
 async fn mention_fields<R: Resolver>(r: &R, raw: &[String], p: &mut Map<String, Value>) {

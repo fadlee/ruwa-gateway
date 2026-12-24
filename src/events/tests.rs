@@ -1216,3 +1216,333 @@ mod polls {
         assert_eq!(p["poll"]["resolution_status"], "decrypt_failed");
     }
 }
+
+/// `### Business Template Message` through `### List / Button Reply`, and
+/// `### Interactive Replies and Orders` / `### Order Message`.
+mod business {
+    use super::*;
+    use proto::message as pm;
+
+    /// The first ```json block after a heading that shows only a
+    /// `"key": {...}` member instead of a whole document.
+    fn doc_member(heading: &str) -> Value {
+        let start = DOC.find(&format!("### {heading}\n")).expect("heading");
+        let rest = &DOC[start..];
+        let open = rest.find("```json\n").expect("json block") + 8;
+        let close = rest[open..].find("```").expect("block end") + open;
+        serde_json::from_str(&format!("{{{}}}", &rest[open..close])).expect("valid member")
+    }
+
+    async fn payload(message: proto::Message) -> Value {
+        let m = media_msg("BIZ1", "2026-09-25T10:00:00Z", message);
+        Value::Object(message_payload(&FakeResolver::new(&[]), &m).await.1)
+    }
+
+    fn some(s: &str) -> Option<String> {
+        Some(s.to_owned())
+    }
+
+    fn template_button(
+        button: proto::hydrated_template_button::HydratedButton,
+    ) -> proto::HydratedTemplateButton {
+        let mut b = proto::HydratedTemplateButton::default();
+        b.hydrated_button = Some(button);
+        b
+    }
+
+    #[tokio::test]
+    async fn template_matches_doc() {
+        use pm::template_message::{HydratedFourRowTemplate, hydrated_four_row_template::Title};
+        use proto::hydrated_template_button::{self as hb, HydratedButton};
+
+        let mut url = hb::HydratedURLButton::default();
+        url.display_text = some("Track order");
+        url.url = some("https://acme.example/track/1234");
+        let mut call = hb::HydratedCallButton::default();
+        call.display_text = some("Call us");
+        call.phone_number = some("+15550100");
+        let mut quick = hb::HydratedQuickReplyButton::default();
+        quick.display_text = some("Stop updates");
+        quick.id = some("stop");
+
+        let mut rows = HydratedFourRowTemplate::default();
+        rows.title = Some(Title::HydratedTitleText("Order confirmed".into()));
+        rows.hydrated_content_text = some("Hi John, your order #1234 has shipped.");
+        rows.hydrated_footer_text = some("Acme Store");
+        rows.hydrated_buttons = vec![
+            template_button(HydratedButton::UrlButton(Box::new(url))),
+            template_button(HydratedButton::CallButton(Box::new(call))),
+            template_button(HydratedButton::QuickReplyButton(Box::new(quick))),
+        ];
+        let mut template = pm::TemplateMessage::default();
+        template.template_id = some("order_confirmed");
+        template.hydrated_template = MessageField::some(rows);
+
+        let m = incoming(
+            "3EB0A1B2C3D4E5F60718",
+            "628123456789@s.whatsapp.net",
+            "628123456789@s.whatsapp.net",
+            "Acme Store",
+            "2026-09-25T10:00:00Z",
+            field(|m, v| m.template_message = MessageField::some(v), template),
+        );
+        let actual =
+            message_envelope(&FakeResolver::new(&[]), &m, "628987654321@s.whatsapp.net").await;
+        assert_matches_doc(&actual, &doc_example("Business Template Message"));
+    }
+
+    #[tokio::test]
+    async fn buttons_match_doc() {
+        let button = |id: &str, text: &str| {
+            let mut label = pm::buttons_message::button::ButtonText::default();
+            label.display_text = some(text);
+            let mut b = pm::buttons_message::Button::default();
+            b.button_id = some(id);
+            b.button_text = MessageField::some(label);
+            b
+        };
+        let mut buttons = pm::ButtonsMessage::default();
+        buttons.header = Some(pm::buttons_message::Header::Text("Support".into()));
+        buttons.content_text = some("Please choose the service");
+        buttons.footer_text = some("Reply with a button");
+        buttons.buttons = vec![button("sales", "Sales"), button("support", "Support")];
+        let actual = payload(field(
+            |m, v| m.buttons_message = MessageField::some(v),
+            buttons,
+        ))
+        .await;
+        assert_eq!(actual["buttons"], doc_member("Buttons Message")["buttons"]);
+        assert_eq!(
+            actual["body"],
+            "Support\nPlease choose the service\nReply with a button\n[Sales]\n[Support]"
+        );
+    }
+
+    /// What `/send/interactive` and Cloud API senders produce: the buttons are
+    /// readable next to the `interactive` text.
+    #[tokio::test]
+    async fn top_level_interactive_fills_buttons() {
+        use pm::interactive_message as im;
+        let mut button = im::native_flow_message::NativeFlowButton::default();
+        button.name = some("quick_reply");
+        button.button_params_json = some(r#"{"display_text":"Ya","id":"ya"}"#);
+        let mut flow = im::NativeFlowMessage::default();
+        flow.buttons = vec![button];
+        let mut body = im::Body::default();
+        body.text = some("Pilih");
+        let mut interactive = pm::InteractiveMessage::default();
+        interactive.body = MessageField::some(body);
+        interactive.interactive_message =
+            Some(im::InteractiveMessage::NativeFlowMessage(Box::new(flow)));
+        let actual = payload(field(
+            |m, v| m.interactive_message = MessageField::some(v),
+            interactive,
+        ))
+        .await;
+        assert_eq!(actual["body"], "Pilih\n[quick_reply] Ya");
+        assert_eq!(actual["interactive"], actual["body"]);
+        assert_eq!(
+            actual["buttons"],
+            json!({"body": "Pilih", "buttons": [{"type": "quick_reply", "text": "Ya", "id": "ya"}]})
+        );
+        assert!(actual.get("selection").is_none());
+    }
+
+    #[tokio::test]
+    async fn product_matches_doc() {
+        let mut snapshot = pm::product_message::ProductSnapshot::default();
+        snapshot.product_id = some("p-77");
+        snapshot.title = some("Weekend package");
+        snapshot.description = some("2 nights, breakfast included");
+        snapshot.currency_code = some("IDR");
+        snapshot.price_amount1000 = Some(3_500_000);
+        let mut catalog = pm::product_message::CatalogSnapshot::default();
+        catalog.title = some("Packages");
+        let mut product = pm::ProductMessage::default();
+        product.product = MessageField::some(snapshot);
+        product.catalog = MessageField::some(catalog);
+        product.business_owner_jid = some("628111222333@s.whatsapp.net");
+        let actual = payload(field(
+            |m, v| m.product_message = MessageField::some(v),
+            product,
+        ))
+        .await;
+        assert_eq!(actual["product"], doc_member("Product Message")["product"]);
+        assert_eq!(actual["body"], "Product: Weekend package (IDR 3500.00)");
+    }
+
+    #[tokio::test]
+    async fn list_matches_doc() {
+        use pm::list_message as lm;
+        let mut row = lm::Row::default();
+        row.row_id = some("tea");
+        row.title = some("Tea");
+        row.description = some("Black tea");
+        let mut section = lm::Section::default();
+        section.title = some("Drinks");
+        section.rows = vec![row];
+        let mut list = pm::ListMessage::default();
+        list.title = some("Menu");
+        list.button_text = some("Choose");
+        list.list_type = Some(lm::ListType::SINGLE_SELECT);
+        list.sections = vec![section];
+        let actual = payload(field(
+            |m, v| m.list_message = MessageField::some(v),
+            list.clone(),
+        ))
+        .await;
+        assert_eq!(actual["list"], doc_example("List Message"));
+        assert_eq!(actual["body"], "List: Menu\n[Tea]");
+
+        // Product lists name their products by section.
+        let mut item = lm::Product::default();
+        item.product_id = some("p-77");
+        let mut products = lm::ProductSection::default();
+        products.title = some("Packages");
+        products.products = vec![item];
+        let mut header = lm::ProductListHeaderImage::default();
+        header.product_id = some("p-77");
+        let mut info = lm::ProductListInfo::default();
+        info.business_owner_jid = some("628111222333@s.whatsapp.net");
+        info.header_image = MessageField::some(header);
+        info.product_sections = vec![products];
+        list.product_list_info = MessageField::some(info);
+        let actual = payload(field(|m, v| m.list_message = MessageField::some(v), list)).await;
+        assert_eq!(
+            actual["list"]["product_list_info"],
+            json!({
+                "business_owner_jid": "628111222333@s.whatsapp.net",
+                "header_product_id": "p-77",
+                "product_sections": [{"title": "Packages", "product_ids": ["p-77"]}],
+            })
+        );
+    }
+
+    fn list_reply(id: &str, title: &str, description: &str) -> proto::Message {
+        let mut row = pm::list_response_message::SingleSelectReply::default();
+        row.selected_row_id = some(id);
+        let mut reply = pm::ListResponseMessage::default();
+        reply.title = some(title);
+        reply.description = some(description);
+        reply.single_select_reply = MessageField::some(row);
+        field(
+            |m, v| m.list_response_message = MessageField::some(v),
+            reply,
+        )
+    }
+
+    #[tokio::test]
+    async fn list_reply_matches_doc() {
+        let actual = payload(list_reply("row-void-pnr", "Void PNR", "Cancel the booking")).await;
+        assert_eq!(
+            actual["selection"],
+            doc_member("List / Button Reply")["selection"]
+        );
+        assert_eq!(actual["body"], "Void PNR");
+        let bare = payload(list_reply("row-void-pnr", "", "")).await;
+        assert_eq!(bare["body"], "Selected option row-void-pnr");
+
+        // The doc example leaves out the `selection` its text says is there.
+        let m = incoming(
+            "3EB0C127D7BACC83D6B7",
+            "628987654321@s.whatsapp.net",
+            "628123456789@s.whatsapp.net",
+            "Jane Customer",
+            "2023-10-15T12:06:00Z",
+            list_reply("plan_monthly", "Monthly plan", "Billed every month"),
+        );
+        let mut actual =
+            message_envelope(&FakeResolver::new(&[]), &m, "628987654321@s.whatsapp.net").await;
+        let selection = actual["payload"]
+            .as_object_mut()
+            .unwrap()
+            .remove("selection");
+        assert_eq!(selection.unwrap()["selected_id"], "plan_monthly");
+        assert_matches_doc(&actual, &doc_example("Interactive Replies and Orders"));
+    }
+
+    /// Both shapes a phone sent back for `/send/interactive` buttons
+    /// (WhatsApp Business Android, 2026-12-22).
+    #[tokio::test]
+    async fn taps_on_sent_buttons() {
+        let mut quoted = pm::ButtonsMessage::default();
+        quoted.content_text = some("Pilih");
+        let mut ci = proto::ContextInfo::default();
+        ci.stanza_id = some("3EB0B8C94EC60316245EDC");
+        ci.quoted_message = MessageField::some(field(
+            |m, v| m.buttons_message = MessageField::some(v),
+            quoted,
+        ));
+        let mut tap = pm::TemplateButtonReplyMessage::default();
+        tap.selected_id = some("ya");
+        tap.selected_display_text = some("Ya");
+        tap.context_info = MessageField::some(ci);
+        let actual = payload(field(
+            |m, v| m.template_button_reply_message = MessageField::some(v),
+            tap,
+        ))
+        .await;
+        assert_eq!(actual["body"], "Ya");
+        assert_eq!(
+            actual["selection"],
+            json!({"kind": "template", "text": "Ya", "selected_id": "ya"})
+        );
+        assert_eq!(
+            actual["interactive_reply"],
+            json!({"kind": "template_button", "id": "ya", "title": "Ya"})
+        );
+        assert_eq!(actual["replied_to_id"], "3EB0B8C94EC60316245EDC");
+        assert_eq!(actual["quoted_body"], "Pilih");
+
+        use pm::interactive_response_message as ir;
+        let mut flow = ir::NativeFlowResponseMessage::default();
+        flow.name = some("menu_options");
+        flow.params_json = some(r#"{"id":"soto"}"#);
+        let mut body = ir::Body::default();
+        body.text = some("Soto");
+        let mut pick = pm::InteractiveResponseMessage::default();
+        pick.body = MessageField::some(body);
+        pick.interactive_response_message = Some(
+            ir::InteractiveResponseMessage::NativeFlowResponseMessage(Box::new(flow)),
+        );
+        let actual = payload(field(
+            |m, v| m.interactive_response_message = MessageField::some(v),
+            pick,
+        ))
+        .await;
+        assert_eq!(actual["body"], "Soto");
+        assert_eq!(
+            actual["selection"],
+            json!({"kind": "interactive", "text": "Soto", "selected_id": "soto"})
+        );
+        assert_eq!(
+            actual["interactive_reply"],
+            json!({
+                "kind": "native_flow",
+                "title": "Soto",
+                "name": "menu_options",
+                "response_json": r#"{"id":"soto"}"#,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn order_matches_doc() {
+        let mut order = pm::OrderMessage::default();
+        order.message = some("I'd like these, please");
+        order.order_id = some("1234567890");
+        order.order_title = some("Jane's Store");
+        order.item_count = Some(2);
+        order.total_amount1000 = Some(150_000);
+        order.total_currency_code = some("BRL");
+        let mut m = media_msg(
+            "3EB0C127D7BACC83D6B8",
+            "2023-10-15T12:07:00Z",
+            field(|m, v| m.order_message = MessageField::some(v), order),
+        );
+        m.push_name = String::new(); // the example has no `from_name`
+        let actual =
+            message_envelope(&FakeResolver::new(&[]), &m, "628987654321@s.whatsapp.net").await;
+        assert_matches_doc(&actual, &doc_example("Order Message"));
+    }
+}

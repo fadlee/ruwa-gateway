@@ -24,8 +24,8 @@ pub fn caption(msg: &wa::Message) -> Option<&str> {
     msg.get_caption().filter(|c| !c.is_empty())
 }
 
-/// GOWA `ExtractMessageTextFromProto`: best-effort text of a (quoted) message.
-pub fn any_text(msg: &wa::Message) -> Option<&str> {
+/// Typed text, matched link or media caption.
+fn plain_text(msg: &wa::Message) -> Option<&str> {
     let base = unwrap(msg);
     if let Some(t) = base.conversation.as_deref().filter(|t| !t.is_empty()) {
         return Some(t);
@@ -73,12 +73,27 @@ pub fn conversation(text: impl Into<String>) -> wa::Message {
 
 // ---- chat-storage extraction (GOWA `pkg/utils`) ----
 
-/// GOWA `ExtractMessageTextFromProto`, as stored in chat storage. Business
-/// (template/interactive/list/buttons) summaries are not ported yet.
+/// Message content as stored in chat storage: [`extract_text`], or the
+/// question of a poll (GOWA `messageMetadata`).
 pub fn storage_text(msg: &wa::Message) -> String {
+    let text = extract_text(msg);
+    if text.is_empty()
+        && let Some((poll, _)) = poll_creation(msg)
+    {
+        return format!("📊 {}", poll.name.as_deref().unwrap_or_default());
+    }
+    text
+}
+
+/// GOWA `ExtractMessageTextFromProto`: best-effort text of any message, also
+/// used for the quoted message of a reply.
+pub fn extract_text(msg: &wa::Message) -> String {
     let base = unwrap(msg);
-    if let Some(t) = any_text(base) {
+    if let Some(t) = plain_text(base) {
         return t.to_owned();
+    }
+    if let Some(t) = super::business::text(base) {
+        return t;
     }
     if let Some(c) = base.contact_message.as_option() {
         return contact_summary(
@@ -112,10 +127,6 @@ pub fn storage_text(msg: &wa::Message) -> String {
             live.degrees_latitude.unwrap_or_default(),
             live.degrees_longitude.unwrap_or_default(),
         );
-    }
-    // GOWA `messageMetadata`: a poll is stored as its question.
-    if let Some((poll, _)) = poll_creation(msg) {
-        return format!("📊 {}", poll.name.as_deref().unwrap_or_default());
     }
     String::new()
 }

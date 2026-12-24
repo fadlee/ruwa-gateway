@@ -121,7 +121,11 @@ Acuan: release notes `v10.3.0`–`v10.8.0` + diff `docs/upstream/` `v10.2.0` →
   - [x] `POST /newsletter/create|mute|unmute`
   - [x] `/send/link` preview kustom (`preview_title|description|thumbnail_url`), styling status teks (`background_color|text_color|font`)
   - [x] `WHATSAPP_WEBHOOK_INCLUDE_RAW` (`payload.raw.info|message`; protojson via `prost-reflect` + `src/wa/whatsapp.desc`)
-- [x] Langkah 3 — `POST /send/interactive` (tombol, daftar, minta lokasi, carousel; node `<biz>` diturunkan SDK dari isi pesan) — tampilan di HP belum diuji
+- [x] Langkah 3 — `POST /send/interactive` (tombol, daftar, minta lokasi, carousel; node `<biz>` diturunkan SDK dari isi pesan) — diuji di HP 2026-12-22, kecuali grup
+  - [ ] `send_location` tidak sampai di HP penerima (node `<biz>` beda dari GOWA)
+  - [ ] Carousel tampil "tidak didukung" di WhatsApp Business Android
+  - [x] Webhook pesan bisnis masuk dan balasannya (`template`, `buttons`, `product`, `list`, `order`, `selection`, `interactive_reply`, `interactive`)
+  - [ ] Metadata webhook `message` lain: `media_info`, `conversion`, `referral`, `forwarding_score`, `mentioned_jids`, `expiration`, `album`/`album_id`, `interactive_media`
 - [x] Langkah 4 — send pacing: `WHATSAPP_SEND_PACING_*`, `429 SEND_PACING_LIMITED` + `Retry-After`, cooldown 15 menit setelah 5 penolakan; jadwal ditunda tanpa memakai jatah percobaan — belum diuji akun nyata
 - [ ] Langkah 5 — Blast (`/send/blasts*`, 7 path) + `sender_ref` di `/devices`
 - Di luar scope: `/call/video` (butuh worker bertanda tangan GOWA), Postgres (`DB_URI`, `CHAT_STORAGE_URI`), media S3 (`MEDIA_STORAGE`, `S3_*`), Chatwoot

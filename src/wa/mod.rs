@@ -1,6 +1,7 @@
 //! Thin adapter over whatsapp-rust. The only module allowed to import
 //! `whatsapp_rust` directly; everything else goes through these re-exports.
 
+pub mod business;
 pub mod jid;
 pub mod media;
 pub mod message;

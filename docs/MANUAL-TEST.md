@@ -88,6 +88,8 @@ j $B/send/message -d "{\"phone\":\"$PB\",\"message\":\"halo dari ruwa\"}"
       `{"phone":"$PB","body":"Pilih","buttons":[{"name":"quick_reply","params":{"display_text":"Ya","id":"ya"}}]}`;
       `cta_url`, `cta_copy`, `cta_call`, `single_select`; `send_location` dengan `"params":{}`; carousel 2 kartu
       (`cards`, satu dengan `image_base64`).
+      **2026-12-22, HP B Android WhatsApp Business**: quick_reply, cta_*, single_select lulus; `send_location` tidak
+      sampai; carousel "tidak didukung". Belum: grup, iOS.
 - [ ] `POST /send/presence {"type":"available"}` / `unavailable`.
 - [ ] `POST /send/chat-presence {"phone":"$PB","action":"start"}` → HP B melihat "mengetik…"; `stop` menghentikan.
 - [ ] **Latensi kirim** (perubahan baru: kirim menunggu ack ≤5 dtk): ukur `time curl …/send/message` — normalnya
@@ -102,6 +104,7 @@ Header `X-Hub-Signature-256` ada bila `WHATSAPP_WEBHOOK_SECRET` diset (uji sekal
 - [ ] B kirim teks → `message`; B kirim **gambar** → `message` + file tersimpan di `statics/media/` (auto-download).
 - [ ] B kirim voice note, dokumen, stiker, kontak, lokasi → payload `message` sesuai jenisnya.
 - [ ] B **membalas** pesan A → `reply_to` / `quoted` terisi.
+- [ ] B **menekan tombol** / memilih daftar dari `/send/interactive` → `body` + `selection.selected_id` terisi.
 - [ ] B memberi **reaksi** → `message.reaction`; B **mengedit** → `message.edited`; B **menarik** → `message.revoked`.
 - [ ] B membuka pesan A → `message.ack` (`delivered`, lalu `read`).
 - [ ] B mengetik → `chat_presence` (butuh A *available*).
@@ -215,7 +218,9 @@ Salin tabel ini ke HANDOFF (bagian "Catatan / jebakan") setelah sesi uji.
 
 | # | Bagian | Endpoint/event | Yang terjadi | Yang diharapkan | Log / bukti |
 |---|--------|----------------|--------------|-----------------|-------------|
-|   |        |                |              |                 |             |
+| 1 | §3 | `/send/interactive` `send_location` | SUCCESS, tanpa receipt, tak tampil di HP B | tombol "Kirim lokasi" | HANDOFF Log 2026-12-22 |
+| 2 | §3 | `/send/interactive` `cards` | sampai, "your version of WhatsApp doesn't support it" | carousel 2 kartu | HANDOFF Log 2026-12-22 |
+| 3 | — | `/newsletter/mute` | server `mute: on`, ikon mute tak muncul di HP | channel ber-ikon mute | HANDOFF Log 2026-12-22 |
 
 ## Setelah selesai
 

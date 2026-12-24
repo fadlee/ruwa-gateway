@@ -22,7 +22,7 @@
 
 ## Langkah berikutnya
 
-0. Uji akun nyata webhook baru (2026-12-24): album, pesan diteruskan, reaksi dihapus, dan tiap pengaturan grup (nama, deskripsi, foto, kunci, izin kirim, pesan sementara, persetujuan, reset tautan) di grup uji.
+0. Webhook v10.8.0 yang belum pernah terlihat di akun nyata: `device.disconnected` dengan `stream_replaced`, `connect_failure`, `client_outdated` (hanya test otomatis).
 1. Usulkan patch SDK (`<biz>` pemanggil menggantikan turunan) ke upstream `oxidezap/whatsapp-rust` supaya fork bisa dilepas.
 2. Sisa uji akun nyata GOWA v10.8.0: send pacing (`MANUAL-TEST.md` §11), hapus chat, buat newsletter, poll buatan HP B (dekripsi dengan creator LID), interactive ke grup; ikon mute channel (lihat Log 2026-12-22). Bersihkan sisa uji: label `ruwa-uji-2`, mute chat sendiri, mute channel uji. Sisa Blast (`MANUAL-TEST.md` §12): batal, video/file, dan server mati saat pesan sedang dikirim. `/send/interactive` juga dasar untuk ide mode `ruwa waba`.
 3. WAHA: cek timelock aktif bila akun uji suatu saat kena 463.
@@ -249,6 +249,9 @@
 - `device.disconnected` kini juga untuk `stream_replaced`, `connect_failure`, dan `client_outdated`. Kegagalan 500/503 tidak dikirim sebagai `connect_failure` karena SDK menyambung ulang sendiri (sama dengan whatsmeow); yang terkirim `connection_lost`.
 - **Perubahan perilaku**: `group.info` ganti nama kini juga membawa `changes` dan `changed_by`; perubahan pengaturan lain yang dulu diam kini mengirim webhook. Mode WAHA: `ConnectFailure` dan `ClientOutdated` sudah ditangani di `src/waha/events.rs` tetapi event-nya tidak pernah didaftarkan; kini sesi menjadi `FAILED` (500/503 tidak).
 - Golden test dari contoh "Group Settings Change" dan "Device Paired, Connected, and Disconnected".
+- **Diuji akun nyata** lewat API di grup baru berisi akun utama saja (akun sudah keluar dari grup itu): nama, deskripsi (isi dan hapus), kunci, izin kirim, persetujuan, pesan sementara (nyala dan mati), reset tautan, foto (pasang dan hapus). 14 perubahan → tepat 14 `group.info`, isi dan `changed_by` benar. `connection_lost` juga terkirim saat koneksi sempat putus sendiri.
+- **Diuji dari HP B**: album 4 foto → satu pesan `album` (`expected_image_count` 4) + 4 pesan dengan `album_id` yang sama; reaksi 👍 lalu dihapus → `reaction` kosong + `removed_reaction` 👍; deskripsi grup diubah admin dari HP → satu `group.info`, `changed_by` nomor admin itu (dari LID).
+- `POST /group` mewajibkan minimal satu peserta (sama dengan GOWA); untuk grup tanpa orang lain, isi dengan nomor akun sendiri.
 
 ### 2026-12-24 — Metadata webhook `message`
 - `src/wa/metadata.rs`: `referral`, `conversion`, `media_info`, `album_id`; `src/events/message.rs` menambah `album`, `forwarding_score`, `mentioned_jids`, `expiration`, `interactive_media` (hanya saat unduh otomatis aktif, satu path per header termasuk tiap kartu carousel). Golden test dari contoh "Media Album", "Meta Ads Referral", dan "Conversion Attribution and Media Metadata".
@@ -397,7 +400,7 @@
 ### 2026-12-16 — Uji akun nyata grup WAHA tahap 2 (sisa)
 - Berhasil: `POST groups` (tanpa peserta) → `group.v2.join`; `invite-code`, `join-info` (link dengan query `?s=sh&p=a&iam=2`); archive/unarchive; pin/unpin pesan (terlihat di HP); add/remove peserta → `group.v2.participants` join/leave (termasuk keluar sendiri); `membership-approval` → `group.v2.update`; join-request `revoked`, approve (peserta masuk), `rejected`; `groups/join` lewat link → `group.v2.join` lengkap, `leave` → `group.v2.leave` + `participants` leave; unduh media riwayat 3 hari lalu.
 - Fix: webhook join-request `created` tidak pernah keluar (stanza tanpa `<requested_user>`) → pakai penulis notifikasi; `revoked` kini membawa `requesterPn`. Golden test baru. `cargo test`: 268 + 55 lolos; clippy bersih.
-- Diuji dengan nomor kedua milik user; grup uji `ruwa test grup` (`120363414681220810@g.us`) masih ada.
+- Diuji dengan nomor kedua milik user; grup uji `ruwa test grup` (`120363414681220810@g.us`) masih ada. (2026-12-24: sudah tidak bisa diakses, `item-not-found`; yang tersisa `Tes ruwa tahap 2`, adminnya nomor kedua.)
 
 ### 2026-12-16 — Uji akun nyata mode WAHA tahap 2
 - Berhasil: profile, riwayat `chats/*/messages` (desc/asc, ack), overview, foto chat, kontak, `groups` (180 grup ~6 dtk, `exclude=participants`), detail/peserta/setting/invite grup; `sendPoll` → `poll.vote` terdekripsi (`["Apel"]`, lalu `["Apel","Mangga"]`), `sendPollVote` muncul di HP; `presence.update` typing/paused (setelah online + subscribe); `call.received` → `calls/reject` → `call.rejected`; ubah subjek/deskripsi → `group.v2.update`; promote/demote → `group.v2.participants`; tag anggota → `group.v2.participants.tag`; announce dan approval → `group.v2.update`.

@@ -217,12 +217,12 @@ Pakai nomor sendiri saja. CSV: `phone,name` + 2–3 baris.
 
 - [ ] `POST /send/blasts/preview` hanya dengan `recipients_csv` → `variables`; lalu lengkap → 3 contoh pesan + `sender_ref`
       yang sama dengan `GET /devices/{id}`.
-- [ ] `POST /send/blasts` teks, `interval_seconds=5` → pesan datang satu per satu, jarak ≥ 5 dtk; `GET /send/blasts/{id}`
+- [x] `POST /send/blasts` teks, `interval_seconds=5` → pesan datang satu per satu, jarak ≥ 5 dtk; `GET /send/blasts/{id}`
       berakhir `completed`, semua penerima `sent` dengan `message_id`.
-- [ ] Gambar + caption `{{name}}` → tiap HP menerima gambar dengan namanya; `storages/blasts/` kosong sesudahnya.
+- [x] Gambar + caption `{{name}}` → tiap HP menerima gambar dengan namanya; `storages/blasts/` kosong sesudahnya.
 - [ ] `pause` setelah pesan pertama → berhenti; `resume` → lanjut dari baris berikutnya; `cancel` → sisanya `cancelled`.
 - [ ] Matikan server di tengah Blast lalu nyalakan lagi → lanjut, tidak ada pesan ganda.
-- [ ] Ulangi `POST` yang sama dengan `Idempotency-Key` sama setelah restart → `id` sama, tidak ada pesan baru.
+- [x] Ulangi `POST` yang sama dengan `Idempotency-Key` sama setelah restart → `id` sama, tidak ada pesan baru.
 
 ---
 

@@ -15,7 +15,7 @@ use tokio::sync::{Mutex, watch};
 use super::{
     DeviceManager,
     pacing::{Hold, Refusal, SendPacing, Sender},
-    processor::{Job, JobKind, Relay},
+    processor::{Handled, Job, JobKind, Relay},
 };
 use crate::events::IncomingMessage;
 use crate::storage::{
@@ -79,6 +79,8 @@ pub struct DeviceInstance {
     pub(super) contacts_resyncing: AtomicBool,
     /// Groups already seen in this process; the first sighting kicks the queue.
     pub(super) seen_groups: StdMutex<HashSet<String>>,
+    /// Incoming messages already forwarded, to drop their second copies.
+    pub(super) handled: StdMutex<Handled>,
     /// Server verdicts for recently sent messages.
     pub acks: super::acks::AckBook,
     /// Newsletter live-updates subscriptions (in memory).
@@ -127,6 +129,7 @@ impl DeviceInstance {
             group_names_running: AtomicBool::new(false),
             contacts_resyncing: AtomicBool::new(false),
             seen_groups: StdMutex::new(HashSet::new()),
+            handled: Default::default(),
             acks: Default::default(),
             live_updates: Default::default(),
             outbox,
@@ -379,6 +382,7 @@ impl DeviceInstance {
         remove_session_files(&self.dir.join(SESSION_DB));
         super::backfill::clear_contacts_marker(&self.dir);
         self.seen_groups.lock().expect("seen groups lock").clear();
+        self.handled.lock().expect("handled messages lock").clear();
         self.set_jid(None).await;
         self.qr.send_replace(None);
         self.pair.send_replace(None);

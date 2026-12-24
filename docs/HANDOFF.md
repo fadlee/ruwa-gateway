@@ -24,7 +24,6 @@
 
 0. Webhook v10.8.0 yang belum pernah terlihat di akun nyata: `device.disconnected` dengan `stream_replaced`, `connect_failure`, `client_outdated` (hanya test otomatis).
 1. Tunggu PR `oxidezap/whatsapp-rust#2508`. Sesudah diterima: ganti `Cargo.toml` ke rev upstream yang memuatnya, lalu hapus fork.
-   Telusuri juga webhook `message` ganda untuk pesan yang diminta ulang (lihat Log 2026-12-24, SDK naik).
 2. Sisa uji akun nyata GOWA v10.8.0: send pacing (`MANUAL-TEST.md` §11), hapus chat, buat newsletter, poll buatan HP B (dekripsi dengan creator LID), interactive ke grup; ikon mute channel (lihat Log 2026-12-22). Bersihkan sisa uji: label `ruwa-uji-2`, mute chat sendiri, mute channel uji. Sisa Blast (`MANUAL-TEST.md` §12): batal, video/file, dan server mati saat pesan sedang dikirim. `/send/interactive` juga dasar untuk ide mode `ruwa waba`.
 3. WAHA: cek timelock aktif bila akun uji suatu saat kena 463.
 4. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
@@ -245,11 +244,18 @@
 
 ## Log
 
+### 2026-12-24 — Webhook `message` ganda
+- Sebab: pesan yang gagal didekripsi diminta ulang lewat dua jalur, ke pengirim (retry receipt) dan ke HP sendiri (PDO), dan keduanya bisa menjawab. Penangkal SDK (`dispatched_messages`) membandingkan byte persis, padahal `deviceListMetadata` dan thumbnail kedua salinan berbeda. GOWA tidak menyalakan permintaan ke HP, jadi di sana hanya ada satu.
+- `src/device/processor/repeat.rs`: salinan kedua (id, chat, pengirim, jenis, teks, dan hash file sama; LID dinormalkan ke PN) tetap disimpan ke storage, tetapi tidak memicu webhook, balasan otomatis, dan tanda baca otomatis. Ingatan 10.000 pesan terakhir per device, tidak bertahan lewat restart. Channel dikecualikan (suntingan memakai id yang sama), begitu juga pesan tanpa isi yang dikenali.
+- Mode WAHA tidak berubah: sudah punya penangkal sendiri (`first_seen`).
+- Dicocokkan dengan log akun nyata: 11 pasangan ganda di log lama kena, satu suntingan channel tidak.
+- **Diuji akun nyata** (akun utama, 10 menit, hanya mengamati): 138 event pesan, tidak ada yang ganda. Satu pesan pulih lewat kedua jalur: webhook sekali, salinan kedua ditahan. Balasan otomatis belum diuji langsung. Empat pesan grup yang gagal didekripsi tidak pernah datang isinya dari pengirim maupun HP selama uji, jadi tidak ada webhook-nya.
+
 ### 2026-12-24 — SDK naik ke v0.9.0+ (`f09ab9d1` + PR #2508)
 - ruwa lolos kompilasi tanpa penyesuaian. `biz_node` dan `deliver_extra` dihapus karena SDK kini menurunkan `<biz>` yang benar. `src/wa/whatsapp.desc` tidak berubah (hash sama dengan rev baru).
 - Empat migrasi baru di `session.db` (direktori bisnis, tipe akun ADV, setelan pratinjau tautan), semuanya hanya menambah. Diuji pada salinan DB akun utama **tanpa jaringan** (`unshare -rn`): dua kali start, identitas akun sama, integritas `ok`; baris yang berkurang hanya `msg_secrets` kedaluwarsa.
-- **Diuji akun nyata** (akun utama, biner debug): migrasi 38 → 42, login tanpa pairing ulang, pesan tertunda masuk, restart kedua bersih. Terkirim ke HP B: teks, tombol lokasi, dan teks ke grup `Tes ruwa tahap 2`; ketiganya `delivered` + `read`. Sesudah restart, balasan HP B di chat pribadi dan di grup masuk webhook lengkap dengan kutipannya.
-- Temuan, bukan akibat upgrade (di log SDK lama 12 dari 1.284 pesan): satu pesan bisa mengirim webhook `message` dua kali dengan `id` sama. Pada uji ini keempatnya pesan yang gagal didekripsi lalu diminta ulang ke HP (PDO). Penyebabnya belum ditelusuri.
+- **Diuji akun nyata** (akun utama, biner debug): migrasi 38 → 42, login tanpa pairing ulang, pesan tertunda masuk, restart kedua bersih. Terkirim ke HP B: teks, tombol lokasi, dan teks ke grup `Tes ruwa tahap 2`; ketiganya `delivered` + `read`, tombol lokasi tampil. Sesudah restart, balasan HP B di chat pribadi dan di grup masuk webhook lengkap dengan kutipannya.
+- Temuan, bukan akibat upgrade (di log SDK lama 12 dari 1.284 pesan): satu pesan bisa mengirim webhook `message` dua kali dengan `id` sama. Pada uji ini keempatnya pesan yang gagal didekripsi lalu diminta ulang ke HP (PDO). Sudah diperbaiki, lihat entri di atas.
 - **Belum diuji**: pairing baru dan kembali ke biner lama sesudah migrasi. Cadangkan `storages/` sebelum naik versi.
 
 ### 2026-12-24 — PR upstream untuk `send_location`

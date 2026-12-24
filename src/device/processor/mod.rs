@@ -1,8 +1,10 @@
 //! Event pump: whatsapp-rust events → slot state + GOWA webhooks.
 
 mod auto;
+mod repeat;
 mod resolver;
 
+pub(super) use repeat::Handled;
 pub use resolver::ClientResolver;
 
 use self::auto::{auto_mark_read, auto_reply};
@@ -332,9 +334,14 @@ async fn handle(
                     tracing::error!(device = %device.id(), id = %m.id, %error, "failed to store incoming message");
                     None
                 });
-                auto_mark_read(&client, media, &m).await;
-                auto_reply(device, &client, media, &m).await;
-                if webhook.enabled() {
+                let repeat = repeat::is_repeat(&device.handled, &resolver, &m).await;
+                if repeat {
+                    tracing::debug!(device = %device.id(), id = %m.id, "second copy of a message, not forwarded");
+                } else {
+                    auto_mark_read(&client, media, &m).await;
+                    auto_reply(device, &client, media, &m).await;
+                }
+                if webhook.enabled() && !repeat {
                     let (name, mut payload) = events::message_payload(&resolver, &m).await;
                     if let Some(emoji) = removed_reaction {
                         payload.insert("removed_reaction".into(), emoji.into());

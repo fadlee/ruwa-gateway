@@ -220,8 +220,9 @@ Pakai nomor sendiri saja. CSV: `phone,name` + 2–3 baris.
 - [x] `POST /send/blasts` teks, `interval_seconds=5` → pesan datang satu per satu, jarak ≥ 5 dtk; `GET /send/blasts/{id}`
       berakhir `completed`, semua penerima `sent` dengan `message_id`.
 - [x] Gambar + caption `{{name}}` → tiap HP menerima gambar dengan namanya; `storages/blasts/` kosong sesudahnya.
-- [ ] `pause` setelah pesan pertama → berhenti; `resume` → lanjut dari baris berikutnya; `cancel` → sisanya `cancelled`.
-- [ ] Matikan server di tengah Blast lalu nyalakan lagi → lanjut, tidak ada pesan ganda.
+- [x] `pause` setelah pesan pertama → berhenti; `resume` → lanjut dari baris berikutnya; `cancel` → sisanya `cancelled`.
+- [x] Matikan server di tengah Blast lalu nyalakan lagi → lanjut, tidak ada pesan ganda. Dimatikan paksa saat mengirim:
+      baris itu `unknown` dan tidak diulang.
 - [x] Ulangi `POST` yang sama dengan `Idempotency-Key` sama setelah restart → `id` sama, tidak ada pesan baru.
 
 ---

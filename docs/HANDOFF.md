@@ -24,7 +24,7 @@
 
 0. Webhook v10.8.0 yang belum pernah terlihat di akun nyata: `device.disconnected` dengan `stream_replaced`, `connect_failure`, `client_outdated` (hanya test otomatis).
 1. Tunggu PR `oxidezap/whatsapp-rust#2508`. Sesudah diterima: ganti `Cargo.toml` ke rev upstream yang memuatnya, lalu hapus fork.
-2. Sisa uji akun nyata GOWA v10.8.0: send pacing (`MANUAL-TEST.md` §11), hapus chat, buat newsletter, poll buatan HP B (dekripsi dengan creator LID), interactive ke grup; ikon mute channel (lihat Log 2026-12-22). Bersihkan sisa uji: label `ruwa-uji-2`, mute chat sendiri, mute channel uji. Sisa Blast (`MANUAL-TEST.md` §12): batal, video/file, dan server mati saat pesan sedang dikirim. `/send/interactive` juga dasar untuk ide mode `ruwa waba`.
+2. Sisa uji akun nyata GOWA v10.8.0: send pacing (`MANUAL-TEST.md` §11), hapus chat, buat newsletter, poll buatan HP B (dekripsi dengan creator LID), interactive ke grup; ikon mute channel (lihat Log 2026-12-22). Bersihkan sisa uji: label `ruwa-uji-2`, mute chat sendiri, mute channel uji. Sisa Blast (`MANUAL-TEST.md` §12): `preview` hanya dengan CSV. `/send/interactive` juga dasar untuk ide mode `ruwa waba`.
 3. WAHA: cek timelock aktif bila akun uji suatu saat kena 463.
 4. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
 5. Uji live riwayat penuh: `WHATSAPP_FULL_HISTORY_SYNC=true` (`ruwa gowa`) atau sesi WAHA dengan `config.noweb.store.fullSync: true`; pairing slot **baru** (nomor kedua, jangan slot `default`), lalu cek potongan `FULL` masuk dan chat lama muncul di `/chats` + `/chat/{jid}/messages` (WAHA: `/api/{session}/chats`).
@@ -33,7 +33,7 @@
 
 | Tanggal | Keputusan | Alasan |
 |---|---|---|
-| 2026-12-24 | Blast: penerima `sent` hanya bila server WhatsApp benar-benar meng-ack (ditunggu 60 dtk, bukan 5 dtk seperti kirim biasa); tanpa ack = `unknown` dan **tidak pernah** diulang. Tahap kirim dilacak lewat task-local `ATTEMPT` di `deliver_extra` | sama dengan GOWA; mengulang kirim yang tak pasti berarti risiko pesan ganda |
+| 2026-12-24 | Blast: penerima `sent` hanya bila server WhatsApp benar-benar meng-ack (ditunggu 60 dtk, bukan 5 dtk seperti kirim biasa); tanpa ack = `unknown` dan **tidak pernah** diulang. Tahap kirim dilacak lewat task-local `ATTEMPT` di `deliver_media` | sama dengan GOWA; mengulang kirim yang tak pasti berarti risiko pesan ganda |
 | 2026-12-24 | Blast: waktu di tabel `blasts*` disimpan dalam **milidetik** (tabel lain detik); jeda dihitung dari akhir percobaan sebelumnya, per akun (`blast_cooldowns`, tidak ikut terhapus saat slot dihapus) | jeda minimum 2 dtk perlu presisi di bawah detik |
 | 2026-12-24 | Error 463, `TemporaryBan`, dan `ReachoutTimelockUpdate` aktif menjeda semua Blast akun itu (`BlastStore::pause_account`); melanjutkan harus manual. Bila tulis DB gagal, akun tetap diblokir di memori sampai berhasil | sama dengan GOWA |
 | 2026-12-24 | `DELETE /devices/{id}` kini memegang `login_lock` selama menghapus slot, jadwal, dan Blast | Blast yang dibuat bersamaan tidak boleh tertinggal lalu terkirim dari slot baru bernama sama |
@@ -243,6 +243,13 @@
 - **WAHA tahap 4**: `server/stop` mengirim SIGTERM (graceful, keluar paksa 10 dtk kemudian) atau SIGKILL (`force`) ke proses sendiri setelah 1 dtk; di build test tidak melakukan apa-apa. Flag autostart sesi tidak diubah, jadi supervisor (Docker) yang menyalakan ulang akan memulihkan sesi. `server/environment` menampilkan nilai env apa adanya, termasuk `WAHA_API_KEY` (sama dengan WAHA; butuh API key). `config.proxy.scheme` sesi kini dihormati (sebelumnya selalu `http`). Probe `connect` tidak memakai kredensial; `http|exit-ip` mengambil maksimal 16 KB body. Rute `media/convert/*` memakai `WorkingSessionParam` → sesi tak ada = 422 (bukan 404). `timeEnforcementEnds` `0` dari SDK → `null` (GOWS `omitzero`). Perubahan capping (termasuk ke `NONE`) menerbitkan ulang WORKING, sama dengan `MessageCappingTracker`.
 
 ## Log
+
+### 2026-12-25 — Uji akun nyata Blast: batal, video, file, server mati
+- Akun utama → HP B dan nomor sendiri, 8 pesan. Batal setelah pesan pertama: baris kedua `cancelled`, tidak terkirim. Video dan PDF dengan caption: `sent`, `delivered`, lampiran terhapus; tampil dan bisa dibuka di HP B, tanpa pesan ganda di keenam uji.
+- **SIGTERM** saat video 20 MB dikirim: server menunggu 8,7 dtk sampai baris itu `sent`, lalu berhenti; baris kedua lanjut setelah start.
+- **SIGKILL** saat mengunggah video: baris itu `unknown`, HP tidak menerima, baris kedua terkirim sekali setelah start.
+- **SIGKILL** ±60 ms setelah tujuan dipesan (teks): pesan sudah keluar dan `delivered`, ruwa mencatat `unknown` dan tidak mengulang. Jadi `unknown` bisa berarti terkirim; jangan diulang tanpa mengecek HP penerima.
+- Kedua database lolos `integrity_check` setelah dua kali SIGKILL. SDK memesan counter enkripsi ke disk sebelum mengirim (`src/signal_flush.rs`), jadi kunci pesan tidak terpakai ulang.
 
 ### 2026-12-24 — Webhook `message` ganda
 - Sebab: pesan yang gagal didekripsi diminta ulang lewat dua jalur, ke pengirim (retry receipt) dan ke HP sendiri (PDO), dan keduanya bisa menjawab. Penangkal SDK (`dispatched_messages`) membandingkan byte persis, padahal `deviceListMetadata` dan thumbnail kedua salinan berbeda. GOWA tidak menyalakan permintaan ke HP, jadi di sana hanya ada satu.

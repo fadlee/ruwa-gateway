@@ -23,7 +23,7 @@
 ## Langkah berikutnya
 
 0. Webhook v10.8.0 yang belum pernah terlihat di akun nyata: `device.disconnected` dengan `stream_replaced`, `connect_failure`, `client_outdated` (hanya test otomatis).
-1. Usulkan patch SDK (`<biz>` pemanggil menggantikan turunan) ke upstream `oxidezap/whatsapp-rust` supaya fork bisa dilepas.
+1. Tunggu PR `oxidezap/whatsapp-rust#2508` (SDK menurunkan sendiri `native_flow v="2" name="send_location"`; branch `send-location-biz` di fork, worktree `/data/fadlee/whatsapp-rust-pr`). Sesudah diterima: naik ke rev upstream yang memuatnya, hapus `biz_node` ruwa (drafnya di worktree `/data/fadlee/ruwa-blast`, branch `feat/sdk-send-location`, belum di-commit, `Cargo.toml` masih `path`), lepas fork `caller-biz-node`. Coba dulu dengan salinan database: upstream sudah v0.9.0.
 2. Sisa uji akun nyata GOWA v10.8.0: send pacing (`MANUAL-TEST.md` §11), hapus chat, buat newsletter, poll buatan HP B (dekripsi dengan creator LID), interactive ke grup; ikon mute channel (lihat Log 2026-12-22). Bersihkan sisa uji: label `ruwa-uji-2`, mute chat sendiri, mute channel uji. Sisa Blast (`MANUAL-TEST.md` §12): batal, video/file, dan server mati saat pesan sedang dikirim. `/send/interactive` juga dasar untuk ide mode `ruwa waba`.
 3. WAHA: cek timelock aktif bila akun uji suatu saat kena 463.
 4. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
@@ -243,6 +243,11 @@
 - **WAHA tahap 4**: `server/stop` mengirim SIGTERM (graceful, keluar paksa 10 dtk kemudian) atau SIGKILL (`force`) ke proses sendiri setelah 1 dtk; di build test tidak melakukan apa-apa. Flag autostart sesi tidak diubah, jadi supervisor (Docker) yang menyalakan ulang akan memulihkan sesi. `server/environment` menampilkan nilai env apa adanya, termasuk `WAHA_API_KEY` (sama dengan WAHA; butuh API key). `config.proxy.scheme` sesi kini dihormati (sebelumnya selalu `http`). Probe `connect` tidak memakai kredensial; `http|exit-ip` mengambil maksimal 16 KB body. Rute `media/convert/*` memakai `WorkingSessionParam` → sesi tak ada = 422 (bukan 404). `timeEnforcementEnds` `0` dari SDK → `null` (GOWS `omitzero`). Perubahan capping (termasuk ke `NONE`) menerbitkan ulang WORKING, sama dengan `MessageCappingTracker`.
 
 ## Log
+
+### 2026-12-24 — PR upstream untuk `send_location`
+- Patch fork (`<biz>` pemanggil menggantikan turunan) tidak diusulkan: penolakan itu keputusan sengaja upstream (PR #1296). Yang diusulkan: SDK sendiri mengirim `v="2" name="send_location"`, PR #2508. Tanpa perubahan API publik.
+- **Diuji akun nyata** (ruwa dengan SDK `a2648edf` + patch itu, tanpa `biz_node` ruwa, akun utama → HP B): tombol lokasi tampil, `delivered` + `read`; `quick_reply` tetap tampil dan balasannya masuk webhook. Jadi `privacy_mode_ts` dengan offset SDK tidak menghalangi.
+- Di SDK: 401 test `send::` lulus, clippy paket `whatsapp-rust` bersih. Belum diuji: grup dan WhatsApp non-Business.
 
 ### 2026-12-24 — `group.info` lengkap dan alasan `device.disconnected`
 - `group.info` dibangun dari stanza mentah `w:gp2` (`Event::Notification` + `GroupNotification::try_from_node_ref`), bukan dari `Event::GroupUpdate`: SDK memecah satu notifikasi menjadi satu event per perubahan, sedangkan GOWA mengirim satu `group.info` dengan daftar `changes`. Foto grup lewat `Event::PictureUpdate`. `GroupUpdate` tetap dipakai untuk `group.participants`, `group.joined`, dan ganti nama chat.

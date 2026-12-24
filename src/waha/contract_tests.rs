@@ -2302,6 +2302,27 @@ async fn stage3_validate_first() {
             json!({}),
             json!(["labels must be an array"]),
         ),
+        (
+            "POST",
+            "/api/default/channels/search/by-view",
+            json!({"view": 1, "countries": [], "categories": "NEWS", "limit": "5", "startCursor": null}),
+            json!([
+                "view must be a string",
+                "countries must contain at least 1 elements",
+                "categories must be an array",
+                "limit must be a number conforming to the specified constraints",
+                "startCursor must be a string",
+            ]),
+        ),
+        (
+            "POST",
+            "/api/default/channels/search/by-text",
+            json!({"text": "", "categories": [1]}),
+            json!([
+                "text should not be empty",
+                "each value in categories must be a string",
+            ]),
+        ),
     ] {
         let (status, got) = call(&h.app, method, path, Some(body)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {got}");
@@ -2341,6 +2362,7 @@ async fn stage3_validate_first() {
         ("GET", "/api/default/channels/search/views"),
         ("POST", "/api/default/channels/1@newsletter/follow"),
         ("POST", "/api/default/channels/search/by-text"),
+        ("POST", "/api/default/channels/search/by-view"),
     ] {
         let (status, body) = call(&h.app, method, path, None).await;
         assert_eq!(
@@ -2353,6 +2375,52 @@ async fn stage3_validate_first() {
     let (status, body) = call(&h.app, "GET", "/api/default/lids/pn/5@lid", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, json!({"lid": "5@lid", "pn": null}));
+}
+
+#[test]
+fn channel_search_result_shape() {
+    let got = super::channels::list_result(&json!({"xwa2_newsletters_directory_list": {
+        "page_info": {
+            "hasNextPage": true, "hasPreviousPage": false,
+            "startCursor": null, "endCursor": "next",
+        },
+        "result": [
+            {
+                "id": "120363123456789@newsletter",
+                "thread_metadata": {
+                    "name": {"text": "News"},
+                    "description": {"text": "Daily"},
+                    "invite": "0029Va",
+                    "subscribers_count": "1234",
+                    "verification": "VERIFIED",
+                    "picture": {"direct_path": "/m1/v/x"},
+                },
+            },
+            {"id": null, "state": {"type": "NON_EXISTING"}},
+        ],
+    }}))
+    .unwrap();
+    assert_schema("ChannelListResult", &got);
+    assert_eq!(
+        got,
+        json!({
+            "page": {
+                "startCursor": null, "endCursor": "next",
+                "hasNextPage": true, "hasPreviousPage": false,
+            },
+            "channels": [{
+                "id": "120363123456789@newsletter",
+                "name": "News",
+                "description": "Daily",
+                "invite": "https://whatsapp.com/channel/0029Va",
+                "picture": "https://mmg.whatsapp.net/m1/v/x",
+                "preview": null,
+                "verified": true,
+                "subscribersCount": 1234,
+            }],
+        })
+    );
+    assert!(super::channels::list_result(&json!({})).is_none());
 }
 
 /// An RSVP end to end: the event kept through the session store (as

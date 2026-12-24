@@ -4,7 +4,10 @@
 use serde_json::{Value, json};
 
 use super::ids;
-use crate::wa::sdk::{NewsletterMetadata, NewsletterRole, NewsletterVerification};
+use crate::wa::{
+    channel_query,
+    sdk::{NewsletterMetadata, NewsletterRole, NewsletterVerification},
+};
 
 /// WAHA `getChannelInviteLink`.
 pub fn invite_link(code: &str) -> String {
@@ -50,6 +53,34 @@ pub fn channel_json(n: &NewsletterMetadata) -> Value {
         "role": role_name(n.role.as_ref()),
         "subscribersCount": n.subscriber_count,
     })
+}
+
+/// `ChannelListResult` (GOWS `channelsRawDataToResponse`) from one raw directory
+/// page. `None` when WhatsApp sent something else.
+pub fn list_result(data: &Value) -> Option<Value> {
+    let page = data.as_object()?.values().next()?;
+    let info = &page["page_info"];
+    let flag = |key: &str| info[key].as_bool().unwrap_or(false);
+    let channels: Vec<Value> = page["result"]
+        .as_array()?
+        .iter()
+        .filter_map(channel_query::public_metadata)
+        .map(|m| {
+            // `ChannelPublicInfo` is a `Channel` without the viewer's role.
+            let mut channel = channel_json(&m);
+            channel.as_object_mut().map(|c| c.remove("role"));
+            channel
+        })
+        .collect();
+    Some(json!({
+        "page": {
+            "startCursor": info["startCursor"].as_str(),
+            "endCursor": info["endCursor"].as_str(),
+            "hasNextPage": flag("hasNextPage"),
+            "hasPreviousPage": flag("hasPreviousPage"),
+        },
+        "channels": channels,
+    }))
 }
 
 /// `ChannelMessage.reactions`: counts by emoji. (WAHA sorts the keys by

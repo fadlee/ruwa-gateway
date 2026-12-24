@@ -150,11 +150,16 @@ pub async fn info(device: &DeviceInstance, q: InfoQuery) -> ApiResult<Value> {
             .map_err(failed)?
     } else {
         let (client, jid) = target(device, &q.newsletter_id)?;
-        client
-            .newsletter()
-            .get_metadata(&jid)
-            .await
-            .map_err(failed)?
+        match client.newsletter().get_metadata(&jid).await {
+            Err(e) if channel_query::refused(&e) => {
+                let found = channel_query::info_as_guest(&client, &jid)
+                    .await
+                    .map_err(ApiError::internal)?
+                    .ok_or_else(|| ApiError::internal("newsletter not found"))?;
+                return Ok(channel_value(&found));
+            }
+            found => found.map_err(failed)?,
+        }
     };
     Ok(newsletter_value(&metadata))
 }
@@ -455,9 +460,9 @@ fn directory_query(pairs: &[(String, String)]) -> ApiResult<DirectoryQuery> {
     Ok(query)
 }
 
-/// One directory entry as GOWA's `domainNewsletter.Metadata`, from the raw
-/// GraphQL value: unlike the SDK's `NewsletterMetadata` it has every field.
-fn directory_entry(raw: &Value) -> Value {
+/// One channel as GOWA's `domainNewsletter.Metadata`, from the raw GraphQL
+/// value: unlike the SDK's `NewsletterMetadata` it has every field.
+fn channel_value(raw: &Value) -> Value {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
     let lower = |v: &Value| text(v).to_lowercase();
     // WhatsApp sends numbers as strings; a missing one is "0" in GOWA.
@@ -527,7 +532,7 @@ fn directory_page(data: &Value, cursor: &str) -> ApiResult<Value> {
         ));
     };
     let mut out = json!({
-        "data": result.iter().map(directory_entry).collect::<Vec<_>>(),
+        "data": result.iter().map(channel_value).collect::<Vec<_>>(),
         "has_more": has_more,
     });
     if has_more {

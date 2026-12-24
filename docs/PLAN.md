@@ -141,7 +141,7 @@ Kontrak: `docs/upstream/waha/` (WAHA `2026.11.1`). Satu mode per proses; storage
 - [x] Refactor `server.rs`: `EngineOptions` + `Engine::start/serve` dipakai bersama
 - [x] Tahap 1 — inti: abstraksi sink event, `Command::Waha` + `WahaConfig`, auth `X-Api-Key`, konversi `@c.us`/message id, `/api/sessions/*`, `/api/{session}/auth/qr|request-code`, `sendText|Image|File|Voice|Video|Location|ContactVcard|Poll`, `sendSeen`, typing, `reaction`, webhook `message|message.any|message.ack|session.status|message.reaction|message.revoked|message.edited`
 - [x] Tahap 2 — chats/messages, contacts, groups, presence, profile + event `group.v2.*`, `presence.update`, `poll.vote`, `call.*`
-- [x] Tahap 3 — labels (7 endpoint + `label.upsert|deleted|chat.added|chat.deleted`), lids (4), status (6), channels (14; `search/by-view|by-text` 501), events (`POST /api/{session}/events` + `event.response(.failed)`)
+- [x] Tahap 3 — labels (7 endpoint + `label.upsert|deleted|chat.added|chat.deleted`), lids (4), status (6), channels (14; `search/by-view|by-text` sejak 2026-12-25), events (`POST /api/{session}/events` + `event.response(.failed)`)
 - [x] Tahap 4 — observability (`server/status|environment|stop`), media (`media/convert/voice|video`), proxy (`/api/proxy/info|probe/*` + `/api/sessions/{session}/proxy/*`, 10), `sessions/{session}/timelock|capping` + `me.reachoutTimelock|messageCapping` dan WORKING yang diterbitkan ulang di `session.status`
 - Di luar scope: `/api/screenshot` (WEBJS), `sendButtons|sendList`, `server/debug`, `_data` mentah, dashboard WAHA, passkey (`auth/passkey*`), Api Keys (`/api/keys*`), Apps (`/api/apps*`), `/mcp`
 

@@ -1,13 +1,12 @@
 //! `📢 Channels` (`/api/{session}/channels*`), after WAHA
-//! `channels.controller.ts` and GOWS. Channel search (`search/by-view`,
-//! `search/by-text`) needs WhatsApp's channel directory, which whatsapp-rust
-//! does not offer: 501 like an engine without it. `DELETE` is 501 in GOWS
-//! but supported here.
+//! `channels.controller.ts` and GOWS. `DELETE` is 501 in GOWS but supported
+//! here.
 
 use std::sync::Arc;
 
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -16,13 +15,14 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Body, St, chatting::FileInput};
+use super::{Body, St, chatting::FileInput, loose_json};
 use crate::{
     events::IncomingMessage,
     media,
     usecase::send::must_login,
     wa::{
         Jid,
+        channel_query::{self, DirectoryQuery},
         sdk::{Client, NewsletterMessage},
     },
     waha::{
@@ -39,8 +39,8 @@ pub fn routes() -> Router<Arc<Waha>> {
         .route("/api/{session}/channels/search/views", get(views))
         .route("/api/{session}/channels/search/countries", get(countries))
         .route("/api/{session}/channels/search/categories", get(categories))
-        .route("/api/{session}/channels/search/by-view", post(search))
-        .route("/api/{session}/channels/search/by-text", post(search))
+        .route("/api/{session}/channels/search/by-view", post(by_view))
+        .route("/api/{session}/channels/search/by-text", post(by_text))
         .route("/api/{session}/channels/{id}", get(info).delete(delete))
         .route(
             "/api/{session}/channels/{id}/messages/preview",
@@ -133,7 +133,16 @@ async fn create(
 async fn metadata(client: &Client, id: &str) -> WahaResult<crate::wa::sdk::NewsletterMetadata> {
     let api = client.newsletter();
     if id.ends_with("@newsletter") {
-        api.get_metadata(&newsletter_jid(id)?).await.map_err(failed)
+        let jid = newsletter_jid(id)?;
+        match api.get_metadata(&jid).await {
+            Err(e) if channel_query::refused(&e) => channel_query::info_as_guest(client, &jid)
+                .await
+                .map_err(failed)?
+                .as_ref()
+                .and_then(channel_query::public_metadata)
+                .ok_or_else(|| failed("newsletter not found")),
+            found => found.map_err(failed),
+        }
     } else {
         api.get_metadata_by_invite(&channels::invite_code(id))
             .await
@@ -304,9 +313,120 @@ async fn preview(
     Ok(Json(Value::Array(out)))
 }
 
-async fn search(State(waha): St, Path(name): Path<String>) -> WahaResult<Json<Value>> {
-    waha.working(&name).await?;
-    Err(WahaError::not_implemented())
+/// Reads the fields of a `ChannelSearch*` body as class-validator does: every
+/// problem is listed, and a field left out takes its default.
+struct SearchBody<'a> {
+    body: &'a Value,
+    errors: Vec<String>,
+}
+
+impl SearchBody<'_> {
+    fn string(&mut self, key: &str, default: &str) -> String {
+        match self.body.get(key) {
+            None => default.to_owned(),
+            Some(Value::String(s)) => s.clone(),
+            Some(_) => {
+                self.errors.push(format!("{key} must be a string"));
+                String::new()
+            }
+        }
+    }
+
+    fn strings(&mut self, key: &str, default: &[&str], required: bool) -> Vec<String> {
+        let Some(value) = self.body.get(key) else {
+            return default.iter().map(ToString::to_string).collect();
+        };
+        let items = value.as_array();
+        if required && items.is_none_or(Vec::is_empty) {
+            self.errors
+                .push(format!("{key} must contain at least 1 elements"));
+        }
+        // A lone value is checked as if it were the only entry.
+        let entries = items.map_or(std::slice::from_ref(value), Vec::as_slice);
+        if !entries.iter().all(Value::is_string) {
+            self.errors
+                .push(format!("each value in {key} must be a string"));
+        }
+        if items.is_none() {
+            self.errors.push(format!("{key} must be an array"));
+        }
+        entries
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// The paging fields, which come last, and then the verdict.
+    fn finish(mut self, mut query: DirectoryQuery) -> WahaResult<DirectoryQuery> {
+        query.limit = match self.body.get("limit") {
+            None | Some(Value::Null) => 50,
+            Some(Value::Number(n)) => n.as_f64().unwrap_or_default() as i64,
+            Some(_) => {
+                self.errors
+                    .push("limit must be a number conforming to the specified constraints".into());
+                0
+            }
+        };
+        query.cursor = self.string("startCursor", "");
+        if self.errors.is_empty() {
+            return Ok(query);
+        }
+        Err(WahaError::object(
+            StatusCode::BAD_REQUEST,
+            json!({"statusCode": 400, "message": self.errors, "error": "Bad Request"}),
+        ))
+    }
+}
+
+/// `ChannelSearchByView`.
+fn view_query(body: &Value) -> WahaResult<DirectoryQuery> {
+    let mut b = SearchBody {
+        body,
+        errors: Vec::new(),
+    };
+    let query = DirectoryQuery {
+        view: b.string("view", "RECOMMENDED"),
+        countries: b.strings("countries", &["US"], true),
+        categories: b.strings("categories", &[], false),
+        ..Default::default()
+    };
+    b.finish(query)
+}
+
+/// `ChannelSearchByText`.
+fn text_query(body: &Value) -> WahaResult<DirectoryQuery> {
+    let mut b = SearchBody {
+        body,
+        errors: Vec::new(),
+    };
+    if matches!(body.get("text"), Some(v) if v.is_null() || v == "") {
+        b.errors.push("text should not be empty".into());
+    }
+    let query = DirectoryQuery {
+        search: b.string("text", "Donald Trump"),
+        categories: b.strings("categories", &[], false),
+        ..Default::default()
+    };
+    b.finish(query)
+}
+
+/// `POST /channels/search/by-view|by-text` → 200 `ChannelListResult`.
+async fn search(waha: &Waha, name: &str, query: DirectoryQuery) -> WahaResult<Json<Value>> {
+    let (_, client) = client_of(waha, name).await?;
+    let data = channel_query::directory(&client, &query)
+        .await
+        .map_err(failed)?;
+    channels::list_result(&data)
+        .map(Json)
+        .ok_or_else(|| failed("unexpected channel directory response"))
+}
+
+async fn by_view(State(waha): St, Path(name): Path<String>, raw: Bytes) -> WahaResult<Json<Value>> {
+    search(&waha, &name, view_query(&loose_json(&raw)?)?).await
+}
+
+async fn by_text(State(waha): St, Path(name): Path<String>, raw: Bytes) -> WahaResult<Json<Value>> {
+    search(&waha, &name, text_query(&loose_json(&raw)?)?).await
 }
 
 fn pairs(list: &[(&str, &str)], key: &str) -> Json<Value> {
@@ -335,6 +455,31 @@ async fn categories(State(waha): St, Path(name): Path<String>) -> WahaResult<Jso
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_bodies_have_wahas_defaults() {
+        let q = view_query(&json!({})).unwrap();
+        assert_eq!(
+            (q.view.as_str(), q.limit, q.cursor.as_str()),
+            ("RECOMMENDED", 50, "")
+        );
+        assert_eq!((q.countries, q.categories), (vec!["US".into()], vec![]));
+        assert_eq!(q.search, "");
+        let q = text_query(&json!({})).unwrap();
+        assert_eq!((q.search.as_str(), q.limit), ("Donald Trump", 50));
+
+        let q = view_query(&json!({
+            "view": "NEW", "countries": ["ID", "BR"], "categories": ["NEWS"],
+            "limit": 5, "startCursor": "abc",
+        }))
+        .unwrap();
+        assert_eq!(
+            (q.view.as_str(), q.limit, q.cursor.as_str()),
+            ("NEW", 5, "abc")
+        );
+        assert_eq!(q.countries, ["ID", "BR"]);
+        assert_eq!(q.categories, ["NEWS"]);
+    }
 
     #[test]
     fn preview_query_validation() {

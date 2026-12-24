@@ -1,14 +1,17 @@
 //! Channel queries whatsapp-rust has no helper for: counter updates (whatsmeow
-//! `GetNewsletterMessageUpdates`) and the public directory (GOWA
-//! `newsletter_directory.go`).
+//! `GetNewsletterMessageUpdates`), the public directory, and the metadata of a
+//! channel the account does not follow (both GOWA `newsletter_directory.go`).
 
 use serde_json::{Value, json};
 use whatsapp_rust::{
-    MexError, NodeBuilder, mex_operation,
+    MexError, NewsletterError, NewsletterMetadata, NewsletterState, NodeBuilder,
+    features::NewsletterVerification,
+    mex_operation,
     prelude::Client,
     request::InfoQuery,
     wacore::iq::mex_operations::{
-        fetch_newsletter_directory_list, fetch_newsletter_directory_search_results,
+        fetch_newsletter, fetch_newsletter_directory_list,
+        fetch_newsletter_directory_search_results,
     },
     wacore_binary::{NodeContent, NodeRef},
 };
@@ -139,6 +142,65 @@ pub async fn directory(client: &Client, q: &DirectoryQuery) -> Result<Value, Mex
     Ok(response.data.unwrap_or_default())
 }
 
+/// WhatsApp refuses the viewer's own data (405) for a channel the account does
+/// not follow, and with it the whole answer. Worth a second try as a guest;
+/// any other failure is not.
+pub fn refused(error: &NewsletterError) -> bool {
+    matches!(error, NewsletterError::Mex(MexError::GraphQl { .. }))
+}
+
+fn guest_variables(channel: &Jid) -> Value {
+    json!({
+        "input": { "key": channel.to_string(), "type": "JID", "view_role": "GUEST" },
+        "fetch_viewer_metadata": false,
+        "fetch_full_image": true,
+        "fetch_creation_time": true,
+        "fetch_pinned_messages": false,
+        "fetch_status_metadata": false,
+        "fetch_wamo_sub": false,
+    })
+}
+
+/// Public metadata of a channel as raw GraphQL, without viewer data. `None`
+/// when there is no such channel.
+pub async fn info_as_guest(client: &Client, channel: &Jid) -> Result<Option<Value>, MexError> {
+    let request = mex_operation!(fetch_newsletter).raw_request(guest_variables(channel));
+    let response = client.mex().execute(request).await?;
+    let mut data = response.data.unwrap_or_default();
+    let found = data["xwa2_newsletter"].take();
+    Ok(found["id"].is_string().then_some(found))
+}
+
+/// A raw channel without viewer data as the SDK's type; `None` without an id.
+pub fn public_metadata(raw: &Value) -> Option<NewsletterMetadata> {
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok());
+    let thread = &raw["thread_metadata"];
+    let verification = match text(&thread["verification"]) {
+        Some(v) if v.eq_ignore_ascii_case("verified") => NewsletterVerification::Verified,
+        _ => NewsletterVerification::Unverified,
+    };
+    let state = match text(&raw["state"]["type"]) {
+        None => NewsletterState::Active,
+        Some(s) if s.eq_ignore_ascii_case("active") => NewsletterState::Active,
+        Some(s) => NewsletterState::Other(s),
+    };
+    Some(
+        NewsletterMetadata::builder()
+            .jid(raw["id"].as_str()?.parse().ok()?)
+            .name(text(&thread["name"]["text"]).unwrap_or_default())
+            .maybe_description(text(&thread["description"]["text"]))
+            .subscriber_count(number(&thread["subscribers_count"]).unwrap_or(0))
+            .verification(verification)
+            .state(state)
+            .maybe_picture_url(text(&thread["picture"]["direct_path"]))
+            .maybe_preview_url(text(&thread["preview"]["direct_path"]))
+            .maybe_invite_code(text(&thread["invite"]))
+            .maybe_creation_time(number(&thread["creation_time"]))
+            .build(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +261,45 @@ mod tests {
             .build();
         assert_eq!(parse_updates(&empty.as_node_ref()).unwrap(), []);
         assert!(parse_updates(&NodeBuilder::new("iq").build().as_node_ref()).is_err());
+    }
+
+    #[test]
+    fn guest_info_asks_for_no_viewer_data() {
+        let channel: Jid = "1@newsletter".parse().unwrap();
+        let v = guest_variables(&channel);
+        assert_eq!(v["fetch_viewer_metadata"], false);
+        assert_eq!(v["input"]["key"], "1@newsletter");
+        // WhatsApp answers 400 when a declared variable is missing.
+        let request = mex_operation!(fetch_newsletter).raw_request(v);
+        assert_eq!(request.missing_variables().unwrap(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn public_metadata_from_raw() {
+        let m = public_metadata(&json!({
+            "id": "120363144038483540@newsletter",
+            "state": {"type": "ACTIVE"},
+            "thread_metadata": {
+                "creation_time": "1688746895",
+                "invite": "0029Va",
+                "name": {"text": "WhatsApp"},
+                "description": {"text": ""},
+                "subscribers_count": "226189273",
+                "verification": "VERIFIED",
+                "picture": {"direct_path": "/v/x.jpg"},
+            },
+        }))
+        .unwrap();
+        assert_eq!(m.jid.to_string(), "120363144038483540@newsletter");
+        assert_eq!((m.name.as_str(), m.description), ("WhatsApp", None));
+        assert_eq!(m.subscriber_count, 226_189_273);
+        assert_eq!(m.verification, NewsletterVerification::Verified);
+        assert_eq!(m.state, NewsletterState::Active);
+        assert_eq!(m.creation_time, Some(1_688_746_895));
+        assert_eq!(m.picture_url.as_deref(), Some("/v/x.jpg"));
+        assert_eq!((m.preview_url, m.role, m.muted), (None, None, None));
+
+        assert!(public_metadata(&json!({"id": null})).is_none());
     }
 
     #[test]

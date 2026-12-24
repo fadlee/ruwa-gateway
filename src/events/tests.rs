@@ -1069,6 +1069,70 @@ fn newsletter_message_event() {
 }
 
 #[test]
+fn newsletter_change_events() {
+    let id = "120363123456789@newsletter";
+    let ts = secs("2026-01-18T12:00:00Z");
+    let update = |key: &str, change: Value| json!({ "data": { key: change } });
+    let joined = update(
+        "xwa2_notify_newsletter_on_join",
+        json!({
+            "id": id,
+            "state": {"type": "ACTIVE"},
+            "thread_metadata": {
+                "name": {"text": "Tech News Daily"},
+                "description": {"text": "Latest tech updates and news"},
+            },
+        }),
+    );
+    let left = update(
+        "xwa2_notify_newsletter_on_leave",
+        json!({"id": id, "role": "SUBSCRIBER"}),
+    );
+    let mute = update(
+        "xwa2_notify_newsletter_on_mute_change",
+        json!({"id": id, "mute": "ON"}),
+    );
+    let setting = |kind: &str| {
+        update(
+            "xwa2_notify_newsletter_on_user_setting_change",
+            json!({"id": id, "setting": {"type": kind, "value": "ON"}}),
+        )
+    };
+    for (heading, name, update) in [
+        ("Newsletter Joined", NEWSLETTER_JOINED, joined),
+        ("Newsletter Left", NEWSLETTER_LEFT, left),
+        ("Newsletter Mute", NEWSLETTER_MUTE, mute),
+        (
+            "Newsletter Mute",
+            NEWSLETTER_MUTE,
+            setting("MUTE_ADMIN_ACTIVITY"),
+        ),
+    ] {
+        let (event, env) = newsletter_change_envelope(&update, "my-device", ts).unwrap();
+        assert_eq!(event, name);
+        assert_matches_doc(
+            &v10(env, "628123456789@s.whatsapp.net"),
+            &doc_example(heading),
+        );
+    }
+
+    // An unnamed channel leaves name and description out.
+    let bare = update("xwa2_notify_newsletter_on_join", json!({"id": id}));
+    let (_, env) = newsletter_change_envelope(&bare, "", ts).unwrap();
+    assert_eq!(env["payload"], json!({"newsletter_id": id}));
+
+    // Other mex updates, and a null change, are not channel events.
+    for other in [
+        update("xwa2_notify_account_reachout_timelock", json!({})),
+        update("xwa2_notify_newsletter_on_join", Value::Null),
+        setting("MUTE_FOLLOWER_ACTIVITY"),
+        Value::Null,
+    ] {
+        assert!(newsletter_change_envelope(&other, "", ts).is_none());
+    }
+}
+
+#[test]
 fn rfc3339_in_zone_matches_go() {
     assert_eq!(
         rfc3339_in(1_700_000_000, chrono_tz::UTC),

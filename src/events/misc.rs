@@ -3,8 +3,9 @@
 use serde_json::{Map, Value, json};
 
 use super::{
-    CALL_OFFER, CHAT_PRESENCE, LABEL_ASSOCIATION, LABEL_EDIT, NEWSLETTER_MESSAGE, PRESENCE,
-    Resolver, group::group_envelope, normalize, rfc3339,
+    CALL_OFFER, CHAT_PRESENCE, LABEL_ASSOCIATION, LABEL_EDIT, NEWSLETTER_JOINED, NEWSLETTER_LEFT,
+    NEWSLETTER_MESSAGE, NEWSLETTER_MUTE, PRESENCE, Resolver, group::group_envelope, normalize,
+    rfc3339,
 };
 use crate::wa::{self, Jid};
 
@@ -90,6 +91,49 @@ pub fn newsletter_message_envelope(
         .collect();
     let payload = json!({ "newsletter_id": newsletter.to_string(), "messages": rows });
     group_envelope(NEWSLETTER_MESSAGE, device_id, ts, payload)
+}
+
+/// `newsletter.joined|left|mute` from a server-pushed GraphQL ("mex") update
+/// (GOWA `event_newsletter.go`), sent for changes made here and on the phone.
+/// `None` for every other mex update. Returns the event name and its envelope.
+pub fn newsletter_change_envelope(
+    update: &Value,
+    device_id: &str,
+    ts: i64,
+) -> Option<(&'static str, Map<String, Value>)> {
+    let data = &update["data"];
+    let change = |key: &str| data.get(key).filter(|v| v.is_object());
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let (event, payload) = if let Some(c) = change("xwa2_notify_newsletter_on_join") {
+        let mut p = Map::new();
+        p.insert("newsletter_id".into(), text(&c["id"]).into());
+        for key in ["name", "description"] {
+            let value = text(&c["thread_metadata"][key]["text"]);
+            if !value.is_empty() {
+                p.insert(key.into(), value.into());
+            }
+        }
+        (NEWSLETTER_JOINED, Value::Object(p))
+    } else if let Some(c) = change("xwa2_notify_newsletter_on_leave") {
+        let role = text(&c["role"]).to_lowercase();
+        let payload = json!({ "newsletter_id": text(&c["id"]), "role": role });
+        (NEWSLETTER_LEFT, payload)
+    } else {
+        // GOWA knows only `on_mute_change`; WhatsApp now reports a mute as a
+        // changed user setting (seen live 2026-12-25). Muting the activity of
+        // followers, for channel admins, is a setting of its own.
+        let (id, mute) = if let Some(c) = change("xwa2_notify_newsletter_on_mute_change") {
+            (&c["id"], &c["mute"])
+        } else {
+            let c = change("xwa2_notify_newsletter_on_user_setting_change")
+                .filter(|c| c["setting"]["type"] == "MUTE_ADMIN_ACTIVITY")?;
+            (&c["id"], &c["setting"]["value"])
+        };
+        let mute = text(mute).to_lowercase();
+        let payload = json!({ "newsletter_id": text(id), "mute": mute });
+        (NEWSLETTER_MUTE, payload)
+    };
+    Some((event, group_envelope(event, device_id, ts, payload)))
 }
 
 /// Fields of a label edit; only those WhatsApp sent are emitted.

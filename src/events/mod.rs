@@ -25,7 +25,8 @@ pub use message::{DeletedView, message_deleted_envelope, message_payload};
 pub use misc::{
     CallOfferView, CallStateView, ChatPresenceView, LabelEditView, LiveMessageView,
     call_offer_envelope, call_state_envelope, chat_presence_envelope, label_association_envelope,
-    label_edit_envelope, newsletter_message_envelope, presence_envelope,
+    label_edit_envelope, newsletter_change_envelope, newsletter_message_envelope,
+    presence_envelope,
 };
 pub use poll::definition as poll_definition;
 pub use receipt::{receipt_envelope, should_forward_receipt};
@@ -55,6 +56,9 @@ pub const DEVICE_REACHOUT_TIMELOCK: &str = "device.reachout_timelock";
 pub const LABEL_EDIT: &str = "label.edit";
 pub const LABEL_ASSOCIATION: &str = "label.association";
 pub const NEWSLETTER_MESSAGE: &str = "newsletter.message";
+pub const NEWSLETTER_JOINED: &str = "newsletter.joined";
+pub const NEWSLETTER_LEFT: &str = "newsletter.left";
+pub const NEWSLETTER_MUTE: &str = "newsletter.mute";
 pub const MESSAGE_DELETED: &str = "message.deleted";
 pub const PRESENCE: &str = "presence";
 pub const CALL_OFFER: &str = "call.offer";

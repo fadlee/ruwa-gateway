@@ -164,6 +164,9 @@ j $B/group -d "{\"title\":\"Uji ruwa\",\"participants\":[\"$PB\"]}"
 ## 8. Event lain
 
 - [ ] **Label** (butuh WhatsApp Business): buat/ubah/hapus label → `label.edit`; beri/lepas label ke chat → `label.association`.
+- [ ] **Direktori channel**: `GET /newsletter/directory?country_codes=ID&limit=5` → daftar channel; ulangi dengan `cursor=<next_cursor>` → isi berbeda. `?search_text=berita` → hasil sesuai nama.
+- [ ] **Hitungan channel**: ambil `server_id` dari `/newsletter/messages`, lalu `GET /newsletter/message-updates?newsletter_id=…&after=<server_id terkecil>` → `forwards_count` dan `reaction_counts` tanpa isi pesan.
+- [ ] **Event channel**: ikuti, bisukan, bunyikan, dan berhenti ikuti satu channel dari HP lalu dari API → `newsletter.joined|mute|left`, satu kali per aksi.
 - [ ] **Presence pulse**: set `WHATSAPP_PRESENCE_PULSE_INTERVAL=2m` `…_DURATION=30s` + `PRESENCE_ON_CONNECT=unavailable`
       → log `own presence set` available lalu unavailable sesuai jadwal.
 - [ ] `device.temporary_ban` / `device.reachout_timelock`: sulit dipancing — cukup pastikan tidak ada error di log.

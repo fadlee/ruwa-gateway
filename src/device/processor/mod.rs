@@ -87,6 +87,7 @@ const KINDS: &[EventKind] = &[
     EventKind::ReachoutTimelockUpdate,
     EventKind::ServerAck,
     EventKind::NewsletterLiveUpdate,
+    EventKind::MexNotification,
 ];
 
 impl EventHandler for Relay {
@@ -633,6 +634,15 @@ async fn handle(
             );
             add_session_id(device, &mut env);
             webhook.send(events::NEWSLETTER_MESSAGE, env, &device.webhook());
+        }
+        Event::MexNotification(update) => {
+            let device_id = device.jid().unwrap_or_default();
+            if let Some((event, mut env)) =
+                events::newsletter_change_envelope(&update.payload, &device_id, super::now())
+            {
+                add_session_id(device, &mut env);
+                webhook.send(event, env, &device.webhook());
+            }
         }
         Event::ServerAck(ack) => {
             // Only a sent message's verdict matters (see `device::acks`).

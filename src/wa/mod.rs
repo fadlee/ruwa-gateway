@@ -2,6 +2,7 @@
 //! `whatsapp_rust` directly; everything else goes through these re-exports.
 
 pub mod business;
+pub mod channel_query;
 pub mod jid;
 pub mod media;
 pub mod message;

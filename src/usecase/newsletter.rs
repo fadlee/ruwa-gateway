@@ -1,8 +1,12 @@
 //! `/newsletter/*` (GOWA `usecase/newsletter.go`, `validations/newsletter_validation.go`).
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
-use serde::Deserialize;
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{send::must_login, user::newsletter_value};
@@ -10,12 +14,16 @@ use crate::{
     device::DeviceInstance,
     error::{ApiError, ApiResult},
     wa::{
-        Jid, jid, message as msgx,
+        Jid,
+        channel_query::{self, Counters, DirectoryQuery},
+        jid, message as msgx,
         sdk::{NewsletterError, NewsletterMessage, download::DownloadLimits},
     },
 };
 
 const SUFFIX: &str = "@newsletter";
+/// GOWA `defaultPageSize`.
+const DEFAULT_PAGE_SIZE: i64 = 25;
 const INVITE_PREFIX: &str = "https://whatsapp.com/channel/";
 
 #[derive(Debug, Default, Deserialize)]
@@ -29,10 +37,19 @@ fn id_errors(id: &str, shape: bool) -> BTreeMap<&'static str, String> {
     let mut errors = BTreeMap::new();
     if id.is_empty() {
         errors.insert("newsletter_id", "cannot be blank".to_owned());
-    } else if shape && !id.ends_with(SUFFIX) {
-        errors.insert("newsletter_id", format!("must end with {SUFFIX}"));
+    } else if shape && let Some(error) = shape_error(id) {
+        errors.insert("newsletter_id", error);
     }
     errors
+}
+
+/// GOWA `validateNewsletterJIDShape`.
+fn shape_error(id: &str) -> Option<String> {
+    let Some(local) = id.strip_suffix(SUFFIX) else {
+        return Some(format!("must end with {SUFFIX}"));
+    };
+    let odd = |c: char| "@.:+".contains(c) || c.is_whitespace();
+    (local.is_empty() || local.contains(odd)).then(|| "must be a valid newsletter JID".to_owned())
 }
 
 /// `ValidateJidWithLogin` for a newsletter id: login first, then parse.
@@ -117,8 +134,10 @@ pub async fn info(device: &DeviceInstance, q: InfoQuery) -> ApiResult<Value> {
         ));
     }
     let mut errors = BTreeMap::new();
-    if !q.newsletter_id.is_empty() && !q.newsletter_id.ends_with(SUFFIX) {
-        errors.insert("newsletter_id", format!("must end with {SUFFIX}"));
+    if !q.newsletter_id.is_empty()
+        && let Some(error) = shape_error(&q.newsletter_id)
+    {
+        errors.insert("newsletter_id", error);
     }
     super::chat::ozzo(errors)?;
     let metadata = if !invite.is_empty() {
@@ -140,89 +159,397 @@ pub async fn info(device: &DeviceInstance, q: InfoQuery) -> ApiResult<Value> {
     Ok(newsletter_value(&metadata))
 }
 
-/// Query ints the way Fiber binds them: a non-number is a 500.
-fn query_int(field: &str, raw: &str, default: i64) -> ApiResult<i64> {
-    if raw.is_empty() {
-        return Ok(default);
+/// GOWA `queryInt`: 0 when omitted, 400 when present but not an integer.
+fn query_int(field: &str, raw: Option<&str>) -> ApiResult<i64> {
+    raw.map_or(Ok(0), str::parse)
+        .map_err(|_| ApiError::validation(format!("{field}: must be an integer.")))
+}
+
+/// GOWA `pageQueryInt`: an explicit 0 is not a page size; omitted means 25.
+fn page_size(field: &str, raw: Option<&str>) -> ApiResult<i64> {
+    match (raw, query_int(field, raw)?) {
+        (None, _) => Ok(DEFAULT_PAGE_SIZE),
+        (_, 0) => Err(ApiError::validation(format!(
+            "{field}: must be no less than 1."
+        ))),
+        (_, n) => Ok(n),
     }
-    raw.parse().map_err(|_| {
-        ApiError::internal(format!(
-            "failed to decode query: {field}: strconv.ParseInt: parsing {raw:?}: invalid syntax"
-        ))
-    })
+}
+
+fn check_range(
+    errors: &mut BTreeMap<&'static str, String>,
+    field: &'static str,
+    value: i64,
+    min: i64,
+    max: i64,
+) {
+    if value < min {
+        errors.insert(field, format!("must be no less than {min}"));
+    } else if value > max {
+        errors.insert(field, format!("must be no greater than {max}"));
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct MessagesQuery {
     pub newsletter_id: String,
-    pub count: String,
-    pub before: String,
+    pub count: Option<String>,
+    pub before: Option<String>,
+}
+
+/// Counters of a full message, as `/newsletter/message-updates` reports them.
+fn message_counters(m: &NewsletterMessage) -> Counters {
+    Counters {
+        server_id: m.server_id,
+        message_id: m
+            .message_id
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default(),
+        kind: m.message_type_raw.clone().unwrap_or_default(),
+        timestamp: m.timestamp as i64,
+        views: m.views_count.unwrap_or(0),
+        forwards: m.forwards_count.unwrap_or(0),
+        reactions: m
+            .reactions
+            .iter()
+            .map(|r| (r.code.clone(), r.count))
+            .collect(),
+    }
 }
 
 /// One message as GOWA's `domainNewsletter.Message`.
-fn message_value(m: &NewsletterMessage) -> Value {
+fn message_value(m: &Counters, text: &str) -> Value {
     let mut v = serde_json::Map::new();
     v.insert("server_id".into(), json!(m.server_id));
-    if let Some(id) = &m.message_id {
-        let id = id.to_string();
-        if !id.is_empty() {
-            v.insert("message_id".into(), id.into());
-        }
+    if !m.message_id.is_empty() {
+        v.insert("message_id".into(), m.message_id.clone().into());
     }
-    if let Some(kind) = m.message_type_raw.as_deref().filter(|k| !k.is_empty()) {
-        v.insert("type".into(), kind.into());
+    if !m.kind.is_empty() {
+        v.insert("type".into(), m.kind.clone().into());
     }
     if m.timestamp > 0 {
-        v.insert(
-            "timestamp".into(),
-            super::chat::format_ts(m.timestamp as i64).into(),
-        );
+        let timestamp = super::chat::format_ts(m.timestamp);
+        v.insert("timestamp".into(), timestamp.into());
     }
-    v.insert("views_count".into(), json!(m.views_count.unwrap_or(0)));
-    v.insert(
-        "forwards_count".into(),
-        json!(m.forwards_count.unwrap_or(0)),
-    );
+    v.insert("views_count".into(), json!(m.views));
+    v.insert("forwards_count".into(), json!(m.forwards));
     if !m.reactions.is_empty() {
         let counts: serde_json::Map<String, Value> = m
             .reactions
             .iter()
-            .map(|r| (r.code.clone(), json!(r.count)))
+            .map(|(code, count)| (code.clone(), json!(count)))
             .collect();
         v.insert("reaction_counts".into(), Value::Object(counts));
     }
-    if let Some(msg) = &m.message {
-        let text = msgx::storage_text(msg);
-        if !text.is_empty() {
-            v.insert("text".into(), text.into());
-        }
+    if !text.is_empty() {
+        v.insert("text".into(), text.into());
     }
     Value::Object(v)
 }
 
+/// Which way a page walks, with the exclusive bound the caller gave (0 = none).
+#[derive(Debug, Clone, Copy)]
+enum Walk {
+    Before(u64),
+    After(u64),
+}
+
+/// GOWA `newsletterMessagePage`: a nonempty page names its continuation, and a
+/// page that would make a caller loop or skip messages is an error.
+fn message_page(rows: &[(Counters, String)], count: i64, walk: Walk) -> ApiResult<Value> {
+    if rows.len() as i64 > count {
+        return Err(ApiError::internal(format!(
+            "newsletter response exceeds requested count {count}"
+        )));
+    }
+    let mut ids = BTreeSet::new();
+    for (row, _) in rows {
+        let id = row.server_id;
+        if id == 0 {
+            return Err(ApiError::internal(
+                "newsletter response contains a message without a positive server_id",
+            ));
+        }
+        let outside = match walk {
+            Walk::Before(before) => before > 0 && id >= before,
+            Walk::After(after) => id <= after,
+        };
+        if outside {
+            return Err(ApiError::internal(format!(
+                "newsletter server_id {id} falls outside the requested page"
+            )));
+        }
+        if !ids.insert(id) {
+            return Err(ApiError::internal(format!(
+                "duplicate newsletter server_id {id}"
+            )));
+        }
+    }
+    let data: Vec<Value> = rows
+        .iter()
+        .map(|(m, text)| message_value(m, text))
+        .collect();
+    let mut page = json!({ "data": data });
+    let (key, next) = match walk {
+        Walk::Before(_) => ("next_before", ids.first()),
+        Walk::After(_) => ("next_after", ids.last()),
+    };
+    if let Some(next) = next {
+        page[key] = json!(next);
+    }
+    Ok(page)
+}
+
 /// `GET /newsletter/messages`.
 pub async fn messages(device: &DeviceInstance, q: MessagesQuery) -> ApiResult<Value> {
-    let count = query_int("count", &q.count, 0)?;
-    let before = query_int("before", &q.before, 0)?;
-    let count = if count == 0 { 25 } else { count };
+    let count = page_size("count", q.count.as_deref())?;
+    let before = query_int("before", q.before.as_deref())?;
     let mut errors = id_errors(&q.newsletter_id, true);
-    if count < 1 {
-        errors.insert("count", "must be no less than 1".into());
-    } else if count > 100 {
-        errors.insert("count", "must be no greater than 100".into());
-    }
-    if before < 0 {
-        errors.insert("before", "must be no less than 0".into());
+    check_range(&mut errors, "count", count, 1, 100);
+    check_range(&mut errors, "before", before, 0, i64::MAX);
+    super::chat::ozzo(errors)?;
+    let (client, jid) = target(device, &q.newsletter_id)?;
+    let before = before as u64;
+    let found = client
+        .newsletter()
+        .get_messages(jid, count as u32, (before != 0).then_some(before))
+        .await
+        .map_err(failed)?;
+    let rows: Vec<_> = found
+        .iter()
+        .map(|m| {
+            let text = m.message.as_ref().map(msgx::storage_text);
+            (message_counters(m), text.unwrap_or_default())
+        })
+        .collect();
+    message_page(&rows, count, Walk::Before(before))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MessageUpdatesQuery {
+    pub newsletter_id: String,
+    pub count: Option<String>,
+    pub after: Option<String>,
+    pub since: Option<String>,
+}
+
+/// `GET /newsletter/message-updates`: counters only, without the content.
+pub async fn message_updates(device: &DeviceInstance, q: MessageUpdatesQuery) -> ApiResult<Value> {
+    let count = page_size("count", q.count.as_deref())?;
+    let after = query_int("after", q.after.as_deref())?;
+    let since = query_int("since", q.since.as_deref())?;
+    let mut errors = id_errors(&q.newsletter_id, true);
+    check_range(&mut errors, "count", count, 1, 100);
+    check_range(&mut errors, "since", since, 0, i64::MAX);
+    check_range(&mut errors, "after", after, 1, i64::MAX);
+    if after == 0 {
+        errors.insert(
+            "after",
+            "must be a message server ID; WhatsApp does not answer message_updates without it"
+                .into(),
+        );
     }
     super::chat::ozzo(errors)?;
     let (client, jid) = target(device, &q.newsletter_id)?;
-    let found = client
-        .newsletter()
-        .get_messages(jid, count as u32, (before != 0).then_some(before as u64))
+    let after = after as u64;
+    let since = (since > 0).then_some(since);
+    let found = channel_query::message_updates(&client, &jid, count as u32, after, since)
         .await
-        .map_err(failed)?;
-    Ok(json!({ "data": found.iter().map(message_value).collect::<Vec<_>>() }))
+        .map_err(ApiError::internal)?;
+    let rows: Vec<_> = found.into_iter().map(|m| (m, String::new())).collect();
+    message_page(&rows, count, Walk::After(after))
+}
+
+const DIRECTORY_VIEWS: [&str; 5] = ["RECOMMENDED", "TRENDING", "POPULAR", "NEW", "FEATURED"];
+const DIRECTORY_CATEGORIES: [&str; 7] = [
+    "BUSINESS",
+    "ENTERTAINMENT",
+    "LIFESTYLE",
+    "NEWS",
+    "ORGANIZATIONS",
+    "PEOPLE",
+    "SPORTS",
+];
+
+/// ozzo `Each`: one message per bad entry, by position.
+fn each_error(values: &[String], check: impl Fn(&str) -> bool, message: &str) -> Option<String> {
+    let bad: BTreeMap<String, &str> = values
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| !check(v))
+        .map(|(i, _)| (i.to_string(), message))
+        .collect();
+    let joined: Vec<String> = bad.iter().map(|(i, m)| format!("{i}: {m}")).collect();
+    (!bad.is_empty()).then(|| format!("({}.)", joined.join("; ")))
+}
+
+/// Reads `/newsletter/directory` query pairs (GOWA `ValidateNewsletterDirectory`).
+/// Lists may be repeated or comma separated.
+fn directory_query(pairs: &[(String, String)]) -> ApiResult<DirectoryQuery> {
+    let first = |key: &str| {
+        pairs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    let list = |key: &str| -> Vec<String> {
+        pairs
+            .iter()
+            .filter(|(k, _)| k == key)
+            .flat_map(|(_, v)| v.split(','))
+            .map(|v| v.trim().to_uppercase())
+            .filter(|v| !v.is_empty())
+            .collect()
+    };
+    let raw_limit = first("limit");
+    if raw_limit.is_some_and(|v| !v.is_empty() && v.parse::<i64>().is_err()) {
+        // GOWA's struct binding refuses it before any field is checked.
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "INVALID_REQUEST",
+            "Invalid request query",
+        ));
+    }
+    let view = first("view").unwrap_or_default().trim().to_uppercase();
+    let query = DirectoryQuery {
+        search: first("search_text").unwrap_or_default().trim().to_owned(),
+        view: if view.is_empty() {
+            DIRECTORY_VIEWS[0].to_owned()
+        } else {
+            view
+        },
+        countries: list("country_codes"),
+        categories: list("categories"),
+        limit: page_size("limit", raw_limit)?,
+        cursor: first("cursor").unwrap_or_default().to_owned(),
+    };
+
+    let mut errors = BTreeMap::new();
+    if !DIRECTORY_VIEWS.contains(&query.view.as_str()) {
+        errors.insert("view", "must be a valid value".to_owned());
+    }
+    check_range(&mut errors, "limit", query.limit, 1, 50);
+    if query.search.is_empty() && query.countries.is_empty() {
+        errors.insert(
+            "country_codes",
+            "at least one country code is required to browse the directory".to_owned(),
+        );
+    } else if let Some(e) = each_error(
+        &query.countries,
+        |v| v.len() == 2,
+        "the length must be exactly 2",
+    ) {
+        errors.insert("country_codes", e);
+    }
+    if let Some(e) = each_error(
+        &query.categories,
+        |v| DIRECTORY_CATEGORIES.contains(&v),
+        "must be a valid value",
+    ) {
+        errors.insert("categories", e);
+    }
+    super::chat::ozzo(errors)?;
+    Ok(query)
+}
+
+/// One directory entry as GOWA's `domainNewsletter.Metadata`, from the raw
+/// GraphQL value: unlike the SDK's `NewsletterMetadata` it has every field.
+fn directory_entry(raw: &Value) -> Value {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let lower = |v: &Value| text(v).to_lowercase();
+    // WhatsApp sends numbers as strings; a missing one is "0" in GOWA.
+    let number = |v: &Value| match v {
+        Value::String(s) if !s.is_empty() => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => "0".to_owned(),
+    };
+    let label = |v: &Value| {
+        json!({
+            "text": text(&v["text"]),
+            "id": text(&v["id"]),
+            "update_time": number(&v["update_time"]),
+        })
+    };
+    let picture = |v: &Value| {
+        json!({
+            "url": text(&v["url"]),
+            "id": text(&v["id"]),
+            "type": text(&v["type"]),
+            "direct_path": text(&v["direct_path"]),
+            "hash": v["hash"].as_str(),
+        })
+    };
+    let thread = &raw["thread_metadata"];
+    let viewer = &raw["viewer_metadata"];
+    json!({
+        "id": text(&raw["id"]),
+        "state": {"type": lower(&raw["state"]["type"])},
+        "thread_metadata": {
+            "creation_time": number(&thread["creation_time"]),
+            "invite": text(&thread["invite"]),
+            "name": label(&thread["name"]),
+            "description": label(&thread["description"]),
+            "subscribers_count": number(&thread["subscribers_count"]),
+            "verification": lower(&thread["verification"]),
+            "picture": thread["picture"].is_object().then(|| picture(&thread["picture"])),
+            "preview": picture(&thread["preview"]),
+            "settings": {
+                "reaction_codes": {"value": text(&thread["settings"]["reaction_codes"]["value"])},
+            },
+        },
+        "viewer_metadata": viewer.is_object().then(|| json!({
+            "mute": lower(&viewer["mute"]),
+            "role": lower(&viewer["role"]),
+        })),
+    })
+}
+
+/// GOWA `parseNewsletterDirectory`: exactly one page, whatever its field name.
+fn directory_page(data: &Value, cursor: &str) -> ApiResult<Value> {
+    let pages = data.as_object().map(|o| o.len()).unwrap_or(0);
+    let Some(page) = data
+        .as_object()
+        .and_then(|o| o.values().next())
+        .filter(|_| pages == 1)
+    else {
+        return Err(ApiError::internal(format!(
+            "expected one newsletter directory page, got {pages}"
+        )));
+    };
+    let info = &page["page_info"];
+    let (Some(result), Some(has_more)) = (page["result"].as_array(), info["hasNextPage"].as_bool())
+    else {
+        return Err(ApiError::internal(
+            "newsletter directory page is missing result or hasNextPage",
+        ));
+    };
+    let mut out = json!({
+        "data": result.iter().map(directory_entry).collect::<Vec<_>>(),
+        "has_more": has_more,
+    });
+    if has_more {
+        let next = info["endCursor"].as_str().unwrap_or_default();
+        if next.is_empty() || next == cursor {
+            return Err(ApiError::internal(
+                "newsletter directory did not return an advancing cursor",
+            ));
+        }
+        out["next_cursor"] = next.into();
+    }
+    Ok(out)
+}
+
+/// `GET /newsletter/directory`: browse or search the public channels.
+pub async fn directory(device: &DeviceInstance, pairs: &[(String, String)]) -> ApiResult<Value> {
+    let query = directory_query(pairs)?;
+    let client = must_login(device)?;
+    let data = channel_query::directory(&client, &query)
+        .await
+        .map_err(|e| ApiError::internal(format!("failed to query newsletter directory: {e}")))?;
+    directory_page(&data, &query.cursor)
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -238,8 +565,6 @@ pub struct MediaDownload {
     pub file_url: String,
     pub file_size: i64,
 }
-
-use serde::Serialize;
 
 /// `GET /newsletter/messages/{server_id}/download`: fetch the one message,
 /// save its media under `<media_dir>/<channel id>/<YYYY-MM-DD>/`.
@@ -404,15 +729,192 @@ mod tests {
             msg(id_errors("628@s.whatsapp.net", true)),
             "newsletter_id: must end with @newsletter."
         );
+        for odd in ["@newsletter", "1:2@newsletter", "1 2@newsletter"] {
+            assert_eq!(
+                msg(id_errors(odd, true)),
+                "newsletter_id: must be a valid newsletter JID."
+            );
+        }
         // Unfollow checks presence only.
         assert!(super::super::chat::ozzo(id_errors("628@s.whatsapp.net", false)).is_ok());
         assert!(super::super::chat::ozzo(id_errors("1@newsletter", true)).is_ok());
     }
 
     #[test]
-    fn query_ints_like_fiber() {
-        assert_eq!(query_int("count", "", 7).unwrap(), 7);
-        assert_eq!(query_int("count", "12", 0).unwrap(), 12);
-        assert!(query_int("count", "x", 0).is_err());
+    fn query_ints_like_gowa() {
+        assert_eq!(query_int("after", None).unwrap(), 0);
+        assert_eq!(query_int("after", Some("12")).unwrap(), 12);
+        for bad in ["", "x", "0.5", "9223372036854775808"] {
+            let e = query_int("since", Some(bad)).unwrap_err();
+            assert_eq!(e.message, "since: must be an integer.", "{bad}");
+        }
+        assert_eq!(page_size("count", None).unwrap(), 25);
+        assert_eq!(page_size("count", Some("3")).unwrap(), 3);
+        let e = page_size("count", Some("0")).unwrap_err();
+        assert_eq!(e.message, "count: must be no less than 1.");
+    }
+
+    fn row(server_id: u64) -> (Counters, String) {
+        let counters = Counters {
+            server_id,
+            ..Default::default()
+        };
+        (counters, String::new())
+    }
+
+    #[test]
+    fn message_pages_name_their_continuation() {
+        let rows = [row(9), row(7), row(8)];
+        let page = message_page(&rows, 3, Walk::Before(0)).unwrap();
+        assert_eq!(page["next_before"], 7);
+        assert!(page.get("next_after").is_none());
+        let page = message_page(&rows, 3, Walk::After(6)).unwrap();
+        assert_eq!(page["next_after"], 9);
+        assert!(page.get("next_before").is_none());
+        // An empty page ends the traversal.
+        for walk in [Walk::Before(5), Walk::After(5)] {
+            assert_eq!(message_page(&[], 3, walk).unwrap(), json!({"data": []}));
+        }
+
+        for (rows, count, walk, error) in [
+            (vec![row(1), row(2)], 1, Walk::Before(0), "exceeds"),
+            (vec![row(0)], 5, Walk::Before(0), "positive server_id"),
+            (vec![row(5)], 5, Walk::Before(5), "falls outside"),
+            (vec![row(5)], 5, Walk::After(5), "falls outside"),
+            (vec![row(5), row(5)], 5, Walk::After(1), "duplicate"),
+        ] {
+            let e = message_page(&rows, count, walk).unwrap_err();
+            assert_eq!(e.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(e.message.contains(error), "{}", e.message);
+        }
+    }
+
+    #[test]
+    fn message_rows_keep_zero_counters_and_drop_missing_fields() {
+        let bare = message_value(&row(7).0, "");
+        assert_eq!(
+            bare,
+            json!({"server_id": 7, "views_count": 0, "forwards_count": 0})
+        );
+        let full = Counters {
+            server_id: 7,
+            message_id: "3A74".into(),
+            kind: "text".into(),
+            timestamp: 1_700_000_000,
+            views: 10,
+            forwards: 3,
+            reactions: vec![("👍".into(), 5)],
+        };
+        assert_eq!(
+            message_value(&full, "hi"),
+            json!({
+                "server_id": 7,
+                "message_id": "3A74",
+                "type": "text",
+                "timestamp": "2023-11-14T22:13:20Z",
+                "views_count": 10,
+                "forwards_count": 3,
+                "reaction_counts": {"👍": 5},
+                "text": "hi",
+            })
+        );
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn directory_query_normalises_lists() {
+        let q = directory_query(&pairs(&[
+            ("view", " popular "),
+            ("country_codes", "id, br"),
+            ("country_codes", "US"),
+            ("categories", "news,,sports"),
+            ("cursor", " A+/=%25 "),
+        ]))
+        .unwrap();
+        assert_eq!(q.view, "POPULAR");
+        assert_eq!(q.countries, ["ID", "BR", "US"]);
+        assert_eq!(q.categories, ["NEWS", "SPORTS"]);
+        assert_eq!(q.limit, 25);
+        assert_eq!(q.cursor, " A+/=%25 ", "the cursor is opaque");
+
+        // A search needs no country.
+        let q = directory_query(&pairs(&[("search_text", " news "), ("limit", "50")])).unwrap();
+        assert_eq!((q.search.as_str(), q.limit), ("news", 50));
+    }
+
+    #[test]
+    fn directory_page_like_gowa() {
+        let page = directory_page(
+            &json!({"xwa2_newsletters_directory_list": {
+                "page_info": {"hasNextPage": true, "endCursor": "next"},
+                "result": [{
+                    "id": "120363123456789@newsletter",
+                    "state": {"type": "ACTIVE"},
+                    "thread_metadata": {
+                        "creation_time": "1688746895",
+                        "invite": "0029Va",
+                        "name": {"text": "News", "id": "1", "update_time": "1688746895480511"},
+                        "subscribers_count": "1234",
+                        "verification": "VERIFIED",
+                        "preview": {"id": "2", "type": "PREVIEW", "direct_path": "/v/x.jpg"},
+                    },
+                }],
+            }}),
+            "",
+        )
+        .unwrap();
+        assert_eq!(
+            page,
+            json!({
+                "has_more": true,
+                "next_cursor": "next",
+                "data": [{
+                    "id": "120363123456789@newsletter",
+                    "state": {"type": "active"},
+                    "thread_metadata": {
+                        "creation_time": "1688746895",
+                        "invite": "0029Va",
+                        "name": {"text": "News", "id": "1", "update_time": "1688746895480511"},
+                        "description": {"text": "", "id": "", "update_time": "0"},
+                        "subscribers_count": "1234",
+                        "verification": "verified",
+                        "picture": null,
+                        "preview": {
+                            "url": "", "id": "2", "type": "PREVIEW",
+                            "direct_path": "/v/x.jpg", "hash": null,
+                        },
+                        "settings": {"reaction_codes": {"value": ""}},
+                    },
+                    "viewer_metadata": null,
+                }],
+            })
+        );
+
+        let last = json!({"x": {"result": [], "page_info": {"hasNextPage": false}}});
+        assert_eq!(
+            directory_page(&last, "same").unwrap(),
+            json!({"data": [], "has_more": false})
+        );
+    }
+
+    #[test]
+    fn directory_rejects_incomplete_pages() {
+        let done = json!({"result": [], "page_info": {"hasNextPage": false}});
+        for raw in [
+            Value::Null,
+            json!({}),
+            json!({"first": done, "second": done}),
+            json!({"x": {"page_info": {"hasNextPage": false}}}),
+            json!({"x": {"result": [], "page_info": {}}}),
+            json!({"x": {"result": [], "page_info": {"hasNextPage": true}}}),
+            json!({"x": {"result": [], "page_info": {"hasNextPage": true, "endCursor": "same"}}}),
+        ] {
+            assert!(directory_page(&raw, "same").is_err(), "{raw}");
+        }
     }
 }

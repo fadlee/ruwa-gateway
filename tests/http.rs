@@ -1757,16 +1757,17 @@ async fn newsletter_contract() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
         assert_eq!(body["message"], msg, "{path}");
     }
-    let (status, _) = call(
-        &h.app,
-        get("/newsletter/messages?newsletter_id=1@newsletter&count=x"),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "bad int binds as 500"
-    );
+    // GOWA `TestNewsletterRoutesRejectMalformedPageParameters`.
+    for (query, msg) in [
+        ("count=0", "count: must be no less than 1."),
+        ("count=", "count: must be an integer."),
+        ("count=x", "count: must be an integer."),
+        ("before=", "before: must be an integer."),
+        ("before=x", "before: must be an integer."),
+    ] {
+        let path = format!("/newsletter/messages?newsletter_id=1@newsletter&{query}");
+        expect_validation(&h, get(&path), msg).await;
+    }
     for (method_get, path) in [
         (true, "/newsletter/info?newsletter_id=1@newsletter"),
         (true, "/newsletter/messages?newsletter_id=1@newsletter"),
@@ -1783,6 +1784,87 @@ async fn newsletter_contract() {
             post_json(path, r#"{"newsletter_id":"1@newsletter"}"#)
         };
         let (status, body) = call(&h.app, req).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY", "{path}");
+    }
+}
+
+#[tokio::test]
+async fn newsletter_message_updates_contract() {
+    let h = harness().await;
+    const AFTER: &str = "after: must be a message server ID; \
+                         WhatsApp does not answer message_updates without it";
+    for (query, msg) in [
+        ("", format!("{AFTER}; newsletter_id: cannot be blank.")),
+        ("newsletter_id=1@newsletter", format!("{AFTER}.")),
+        ("newsletter_id=1@newsletter&after=0", format!("{AFTER}.")),
+        (
+            "newsletter_id=1@newsletter&after=-1&count=101&since=-1",
+            "after: must be no less than 1; count: must be no greater than 100; \
+             since: must be no less than 0."
+                .into(),
+        ),
+        (
+            "newsletter_id=628@s.whatsapp.net&after=1",
+            "newsletter_id: must end with @newsletter.".into(),
+        ),
+        ("count=0", "count: must be no less than 1.".into()),
+        ("count=0.5", "count: must be an integer.".into()),
+        ("after=", "after: must be an integer.".into()),
+        ("after=x", "after: must be an integer.".into()),
+        ("since=", "since: must be an integer.".into()),
+        ("since=x", "since: must be an integer.".into()),
+        (
+            "since=9223372036854775808",
+            "since: must be an integer.".into(),
+        ),
+    ] {
+        let path = format!("/newsletter/message-updates?{query}");
+        expect_validation(&h, get(&path), &msg).await;
+    }
+    let (status, body) = call(
+        &h.app,
+        get("/newsletter/message-updates?newsletter_id=1@newsletter&after=1&since=1700000000"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+}
+
+#[tokio::test]
+async fn newsletter_directory_contract() {
+    let h = harness().await;
+    for (query, msg) in [
+        (
+            "",
+            "country_codes: at least one country code is required to browse the directory.",
+        ),
+        (
+            "country_codes=ID&view=best&limit=51",
+            "limit: must be no greater than 50; view: must be a valid value.",
+        ),
+        (
+            "country_codes=ID,IDN&categories=news&categories=cats",
+            "categories: (1: must be a valid value.); \
+             country_codes: (1: the length must be exactly 2.).",
+        ),
+        ("search_text=a&limit=-1", "limit: must be no less than 1."),
+        ("limit=0", "limit: must be no less than 1."),
+        ("limit=", "limit: must be an integer."),
+    ] {
+        let path = format!("/newsletter/directory?{query}");
+        expect_validation(&h, get(&path), msg).await;
+    }
+    for query in ["limit=x", "limit=1.1"] {
+        let path = format!("/newsletter/directory?{query}");
+        let (status, body) = call(&h.app, get(&path)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(body["code"], "INVALID_REQUEST", "{path}");
+        assert_eq!(body["message"], "Invalid request query", "{path}");
+    }
+    for query in ["country_codes=ID", "search_text=news&categories=NEWS"] {
+        let path = format!("/newsletter/directory?{query}");
+        let (status, body) = call(&h.app, get(&path)).await;
         assert_eq!(status, StatusCode::CONFLICT, "{path}");
         assert_eq!(body["code"], "DEVICE_NOT_READY", "{path}");
     }

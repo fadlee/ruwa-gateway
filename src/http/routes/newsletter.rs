@@ -11,7 +11,7 @@ use super::message::public_static_path;
 use crate::{
     error::{ApiError, ApiResult},
     http::{AppState, device_scope::Device, extract::Body, forwarded::PublicOrigin, response},
-    usecase::newsletter::{self, IdRequest, InfoQuery, MessagesQuery},
+    usecase::newsletter::{self, IdRequest, InfoQuery, MessageUpdatesQuery, MessagesQuery},
 };
 
 pub fn router() -> Router<AppState> {
@@ -22,7 +22,9 @@ pub fn router() -> Router<AppState> {
         .route("/newsletter/mute", post(mute))
         .route("/newsletter/unmute", post(unmute))
         .route("/newsletter/info", get(info))
+        .route("/newsletter/directory", get(directory))
         .route("/newsletter/messages", get(messages))
+        .route("/newsletter/message-updates", get(message_updates))
         .route(
             "/newsletter/live-updates",
             get(live_list).post(live_subscribe).delete(live_unsubscribe),
@@ -102,6 +104,28 @@ async fn messages(
 ) -> ApiResult<Response> {
     let res = newsletter::messages(&device, q).await?;
     Ok(response::success("Success get newsletter messages", res))
+}
+
+async fn message_updates(
+    Extension(Device(device)): Extension<Device>,
+    Query(q): Query<MessageUpdatesQuery>,
+) -> ApiResult<Response> {
+    let res = newsletter::message_updates(&device, q).await?;
+    Ok(response::success(
+        "Success get newsletter message updates",
+        res,
+    ))
+}
+
+async fn directory(
+    Extension(Device(device)): Extension<Device>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> ApiResult<Response> {
+    let res = newsletter::directory(&device, &pairs).await?;
+    Ok(response::success(
+        "Success search newsletter directory",
+        res,
+    ))
 }
 
 #[derive(serde::Deserialize, Default)]

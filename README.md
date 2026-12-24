@@ -136,8 +136,7 @@ reused. Every env var also has a matching CLI flag (`ruwa-gateway gowa --help`).
 ## Not supported (yet)
 
 - Chatwoot, MCP server and MCP OAuth, passkey login, PostgreSQL backend.
-- GOWA: `/newsletter/message-updates`, `/newsletter/directory`, and the
-  `newsletter.joined|left|mute` events. The `WHATSAPP_CHAT_STORAGE` setting is also not supported.
+- GOWA: the `WHATSAPP_CHAT_STORAGE` setting.
 - WAHA: Apps, API key management, MCP, screenshots, debug endpoints, buttons/lists, channel search.
 
 See [docs/PLAN.md](docs/PLAN.md) for the roadmap.

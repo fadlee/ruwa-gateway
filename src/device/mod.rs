@@ -33,6 +33,7 @@ use crate::{
     error::ApiError,
     storage::{
         Db,
+        blast::BlastStore,
         chat::ChatStore,
         registry::{DeviceRecord, Registry},
     },
@@ -134,6 +135,7 @@ pub struct DeviceManager {
     opts: DeviceOptions,
     registry: Registry,
     chats: ChatStore,
+    blasts: BlastStore,
     call_logs: crate::storage::call_log::CallLogStore,
     voip: crate::usecase::voip::VoipManager,
     devices: RwLock<BTreeMap<String, Arc<DeviceInstance>>>,
@@ -198,6 +200,7 @@ impl DeviceManager {
             opts,
             pacing: pacing.map(Arc::new),
             registry: Registry::new(db.clone()),
+            blasts: BlastStore::new(db.clone()),
             chats: ChatStore::new(db),
             call_logs: call_logs.clone(),
             voip: voip.clone(),
@@ -254,6 +257,7 @@ impl DeviceManager {
                 dir,
                 self.registry.clone(),
                 self.chats.clone(),
+                self.blasts.clone(),
                 outbox,
                 self.observer.clone(),
                 self.pacing.clone(),
@@ -270,6 +274,10 @@ impl DeviceManager {
     /// Dashboard event hub (`/ws`).
     pub fn hub(&self) -> &hub::Hub {
         &self.hub
+    }
+
+    pub fn blasts(&self) -> &BlastStore {
+        &self.blasts
     }
 
     pub fn call_logs(&self) -> &crate::storage::call_log::CallLogStore {

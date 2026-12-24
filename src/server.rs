@@ -10,6 +10,7 @@ use crate::{
     storage::{Db, schedule::ScheduleStore},
     ui::{UiAsset, UiConfig},
     usecase::{
+        blast::{self, BlastService},
         schedule::{ScheduleService, Worker, dispatch::DeviceBackend},
         send::SendSettings,
     },
@@ -50,8 +51,14 @@ impl Engine {
         Ok(Self { db, devices })
     }
 
-    /// Serves `app` on `addr` until Ctrl-C/SIGTERM, then stops every device.
-    pub async fn serve(self, app: axum::Router, addr: SocketAddr) -> anyhow::Result<()> {
+    /// Serves `app` on `addr` until Ctrl-C/SIGTERM, then runs `drain` and
+    /// stops every device.
+    pub async fn serve(
+        self,
+        app: axum::Router,
+        addr: SocketAddr,
+        drain: impl Future<Output = ()>,
+    ) -> anyhow::Result<()> {
         let listener = TcpListener::bind(addr)
             .await
             .with_context(|| format!("bind {addr}"))?;
@@ -64,6 +71,7 @@ impl Engine {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
+        drain.await;
         for device in self.devices.list().await {
             device.stop().await;
         }
@@ -152,8 +160,18 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     ))
     .start();
 
+    let blasts = BlastService::new(devices.clone(), PathBuf::from("storages/blasts"));
+    let blast_worker = Arc::new(blast::Worker::new(
+        blasts.clone(),
+        blast::dispatch::DeviceBackend {
+            devices: devices.clone(),
+        },
+    ));
+    blast_worker.start().await?;
+
     let state = AppState {
         scheduler,
+        blasts,
         call_logs: devices.call_logs().clone(),
         idempotency: crate::http::idempotency::IdempotencyCache::new(),
         voip: devices.voip().clone(),
@@ -171,7 +189,10 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         }),
     };
     let app = http::router(state);
-    engine.serve(app, SocketAddr::new(cfg.host, cfg.port)).await
+    let addr = SocketAddr::new(cfg.host, cfg.port);
+    engine
+        .serve(app, addr, async move { blast_worker.stop().await })
+        .await
 }
 
 /// Resolves on Ctrl-C or, on unix, SIGTERM (what `docker stop` and systemd

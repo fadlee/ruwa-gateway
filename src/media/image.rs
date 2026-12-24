@@ -60,6 +60,11 @@ fn decode(bytes: &[u8]) -> anyhow::Result<(DynamicImage, ImageFormat)> {
     Ok((image::load_from_memory_with_format(bytes, format)?, format))
 }
 
+/// Whether a send can decode this JPEG or PNG, within the pixel budget.
+pub fn is_jpeg_or_png(bytes: &[u8]) -> bool {
+    matches!(decode(bytes), Ok((_, ImageFormat::Jpeg | ImageFormat::Png)))
+}
+
 /// GOWA `SendImage` preparation: WebP is converted to PNG, `compress`
 /// fits the image in 600x2560, `hd` caps the long edge at 2560 as JPEG.
 pub fn prepare(bytes: Vec<u8>, compress: bool, hd: bool) -> anyhow::Result<PreparedImage> {

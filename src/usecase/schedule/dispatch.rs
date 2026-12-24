@@ -141,13 +141,7 @@ impl Backend for DeviceBackend {
     }
 
     async fn new_message_id(&self, device_id: &str) -> String {
-        if let Some(client) = self.devices.find(device_id).await.and_then(|d| d.client()) {
-            return client.generate_message_id().to_string();
-        }
-        let mut random = [0u8; 9];
-        random.copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[..9]);
-        let hex: String = random.iter().map(|b| format!("{b:02X}")).collect();
-        format!("3EB0{hex}")
+        send::new_message_id(&self.devices, device_id).await
     }
 
     async fn dispatch(&self, job: &ScheduledSend, pinned: Pinned) -> Result<String, Failure> {

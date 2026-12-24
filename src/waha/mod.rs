@@ -203,7 +203,11 @@ pub async fn run(cfg: WahaConfig) -> anyhow::Result<()> {
     };
     let app = routes::router(waha, auth);
     engine
-        .serve(app, SocketAddr::new(cfg.host, cfg.effective_port()))
+        .serve(
+            app,
+            SocketAddr::new(cfg.host, cfg.effective_port()),
+            std::future::ready(()),
+        )
         .await
 }
 

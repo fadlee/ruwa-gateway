@@ -50,7 +50,7 @@ async fn views(state: &AppState) -> Vec<dev::DeviceView> {
         .list()
         .await
         .iter()
-        .map(|d| dev::view(d))
+        .map(|d| dev::list_view(d))
         .collect()
 }
 
@@ -65,7 +65,9 @@ async fn list(
             .cmp(&b.created_at())
             .then_with(|| a.id().cmp(b.id()))
     });
-    let views: Vec<_> = devices.iter().map(|d| dev::view(d)).collect();
+    let with_ref = q.get("include_sender_ref").is_some_and(|v| v == "true");
+    let view = if with_ref { dev::view } else { dev::list_view };
+    let views: Vec<_> = devices.iter().map(|d| view(d)).collect();
     Ok(response::success(
         "List devices",
         pagination::paginate(views, limit, offset),
@@ -156,10 +158,17 @@ async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> ApiRes
     let id = id.trim();
     dev::validate_id(id)?;
     // Schedules are keyed by the slot id, which `id` may only alias (a JID).
-    let slot = state.devices.find(id).await.map(|d| d.id().to_owned());
+    let device = state.devices.find(id).await;
+    // Creating a Blast takes this lock too, so none can slip in behind the
+    // cleanup and wait for a new slot with the same name.
+    let _guard = match &device {
+        Some(device) => Some(device.login_lock.lock().await),
+        None => None,
+    };
     state.devices.remove(id).await?;
-    if let Some(slot) = slot {
-        state.scheduler.delete_device(&slot).await;
+    if let Some(device) = &device {
+        state.scheduler.delete_device(device.id()).await;
+        state.blasts.delete_device(device.id()).await;
     }
     state.devices.hub().publish(
         "DEVICE_REMOVED",

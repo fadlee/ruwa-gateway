@@ -21,6 +21,9 @@ pub struct DeviceView {
     pub state: &'static str,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub jid: String,
+    /// GOWA `sender_ref`; the lists only show it on request.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sender_ref: String,
     pub created_at: String,
 }
 
@@ -49,7 +52,17 @@ pub fn view(device: &DeviceInstance) -> DeviceView {
         display_name,
         state: state(device),
         jid,
+        sender_ref: super::blast::sender_ref(device),
         created_at: rfc3339(device.created_at()),
+    }
+}
+
+/// [`view`] as the lists show it: older clients reject unknown fields, so
+/// `sender_ref` is left out.
+pub fn list_view(device: &DeviceInstance) -> DeviceView {
+    DeviceView {
+        sender_ref: String::new(),
+        ..view(device)
     }
 }
 

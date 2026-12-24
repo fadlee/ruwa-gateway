@@ -35,7 +35,7 @@ async fn info(State(state): State<AppState>) -> Response {
             "chatwoot_device_auto_create": false,
             "scheduled_sends": true,
             // GOWA v10.3–v10.7 feature flags; true once ruwa has the feature.
-            "blast_sends": false,
+            "blast_sends": true,
             "remove_avatar": true,
             "newsletter_management": true,
             "profile_about": true,

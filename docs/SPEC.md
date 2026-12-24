@@ -136,6 +136,7 @@ Semua response JSON:
 | group | semua `/group/*` | M3 |
 | newsletter | semua `/newsletter/*` | M4 |
 | schedule | `/send/schedules*` + field `scheduled_at` di send | M4 |
+| blast | `/send/blasts*` (CSV penerima + template, satu penerima per interval per akun) | GOWA v10.8.0 |
 | call | `/call/reject` | M3 |
 | ws/ui | `/ws`, serve gowa-ui di `/` | M4 |
 | app metrics | `/app/metrics` | M4 (selesai) |
@@ -216,7 +217,7 @@ contoh JSON di `webhook-payload.md` persis. Setiap contoh di dokumen itu menjadi
 | File | Isi | Owner |
 |---|---|---|
 | `storages/devices/<storage_key>/session.db` (`storage_key` = id bila aman sebagai nama file, selain itu `x`+hex) | state protokol (keys, sessions, app state) | whatsapp-rust `SqliteStore` |
-| `storages/ruwa.db` | `devices` (slot, `storage_key`, jid, webhook cfg, proxy, `is_business`), `chats`, `messages`, `message_reactions`, `message_edits`, `poll_definitions`, `scheduled_sends` | ruwa-gateway (diesel migrations) |
+| `storages/ruwa.db` | `devices` (slot, `storage_key`, jid, webhook cfg, proxy, `is_business`), `chats`, `messages`, `message_reactions`, `message_edits`, `poll_definitions`, `scheduled_sends`, `blasts`, `blast_recipients`, `blast_cooldowns` | ruwa-gateway (diesel migrations) |
 | `statics/media/` | media terunduh (`WHATSAPP_AUTO_DOWNLOAD_MEDIA`), disajikan publik di `/statics/media` seperti GOWA | ruwa-gateway |
 | `statics/qrcode/` | PNG QR | ruwa-gateway |
 

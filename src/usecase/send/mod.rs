@@ -29,6 +29,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use super::blast::{Attempt, Stage};
 use crate::{
     device::{
         DeviceInstance,
@@ -537,9 +538,20 @@ pub(crate) async fn deliver_extra(
         .try_with(Clone::clone)
         .ok()
         .and_then(|pinned| crate::wa::sdk::MessageId::new(&pinned.message_id).ok());
+    let account = device.jid();
+    let attempt = Attempt::current();
+    if let Some(attempt) = &attempt {
+        attempt.reserve(recipient).await?;
+    }
     let mut hold = device
         .reserve_send(client, recipient, pinned_id.as_ref().map(AsRef::as_ref))
         .await?;
+    let reached = |stage| {
+        if let Some(attempt) = &attempt {
+            attempt.set(stage);
+        }
+    };
+    reached(Stage::Dispatched);
     let pinned = pinned_id.as_ref().map(ToString::to_string);
     let sent = match handle.filter(|_| recipient.server == crate::wa::Server::Newsletter) {
         Some(handle) => crate::wa::newsletter::send(client, recipient, &message, handle, pinned_id)
@@ -553,7 +565,13 @@ pub(crate) async fn deliver_extra(
             let request = SendRequest::new(recipient, message.clone()).with_options(options);
             match client.send(request).await {
                 Ok(sent) => Ok(sent.message_id.to_string()),
-                Err(error) => Err((send_outcome(&error, pinned), send_error(error))),
+                Err(error) => {
+                    let outcome = send_outcome(&error, pinned);
+                    if outcome == Outcome::Unsent {
+                        reached(Stage::Preparing);
+                    }
+                    Err((outcome, send_error(error)))
+                }
             }
         }
     };
@@ -573,11 +591,32 @@ pub(crate) async fn deliver_extra(
         hold.dispatched(&message_id);
     }
     // whatsmeow waits for the server ack, so a nack (463 …) fails the request.
-    let verdict = device.acks.wait(&message_id, ACK_WAIT).await;
+    // A Blast row is `sent` only once acknowledged, so it waits longer.
+    let patience = if attempt.is_some() {
+        BLAST_ACK_WAIT
+    } else {
+        ACK_WAIT
+    };
+    let verdict = device.acks.wait(&message_id, patience).await;
     let now = crate::device::now();
     settle(&mut hold, ack_outcome(&verdict, &message_id, now));
     if let Some(Some(code)) = verdict {
+        reached(Stage::Refused);
+        // 463 can come without a restriction event. A Blast stores the pause
+        // together with its outcome.
+        if code == "463"
+            && attempt.is_none()
+            && let Some(account) = &account
+        {
+            device
+                .blasts()
+                .pause_account(account, super::blast::REACHOUT_REASON)
+                .await;
+        }
         return Err(nack_error(&code));
+    }
+    if verdict.is_some() {
+        reached(Stage::Accepted);
     }
     let own_jid = client
         .pn()
@@ -639,6 +678,20 @@ pub(crate) fn sent_view(
     }
 }
 
+/// A WhatsApp message id for a send that must keep its identity.
+pub(crate) async fn new_message_id(
+    devices: &crate::device::DeviceManager,
+    device_id: &str,
+) -> String {
+    if let Some(client) = devices.find(device_id).await.and_then(|d| d.client()) {
+        return client.generate_message_id().to_string();
+    }
+    let mut random = [0u8; 9];
+    random.copy_from_slice(&uuid::Uuid::new_v4().as_bytes()[..9]);
+    let hex: String = random.iter().map(|b| format!("{b:02X}")).collect();
+    format!("3EB0{hex}")
+}
+
 /// Stand-in for the server ack timestamp GOWA prints in `status`.
 pub(crate) fn server_time() -> String {
     go_time_string(chrono::Utc::now())
@@ -660,6 +713,9 @@ pub(crate) fn base_context(is_forwarded: bool, duration: Option<i64>) -> proto::
 
 /// How long a send waits for the server's verdict before assuming success.
 pub(crate) const ACK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// whatsmeow's `defaultRequestTimeout` is 75 s; this leaves a Blast time to
+/// record the outcome within its own budget.
+const BLAST_ACK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// GOWA `ErrWaReachoutTimelock` text.
 const REACHOUT_TIMELOCK: &str = "WhatsApp rejected this send with error 463 (reach-out timelock). This is WhatsApp's server-side anti-spam restriction on starting new chats and cannot be bypassed by the API. It usually means there is no prior conversation with this recipient, or the sending account is temporarily restricted from reaching new contacts. To get through: ask the recipient to message you first, reply within an already-established conversation, or open and send the chat once from the phone linked to this session, then reduce your sending rate and wait for the restriction to clear. Newly-linked or low-activity numbers are affected most.";

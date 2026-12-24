@@ -405,6 +405,11 @@ async fn handle(
         }
         Event::TemporaryBan(ban) => {
             tracing::warn!(device = %device.id(), code = ban.code.code(), "temporarily banned");
+            pause_blasts(
+                device,
+                "WhatsApp temporarily banned the account. Check the account before resuming.",
+            )
+            .await;
             let env = events::device_envelope(
                 events::DEVICE_TEMPORARY_BAN,
                 device.id(),
@@ -644,6 +649,11 @@ async fn handle(
                     m = format!("{m} until {}", events::rfc3339(at));
                 }
                 tracing::warn!(device = %device.id(), "{m}");
+                pause_blasts(
+                    device,
+                    "WhatsApp restricted the account. Check the account before resuming.",
+                )
+                .await;
                 m
             } else {
                 "Reach-out timelock lifted".to_owned()
@@ -1005,4 +1015,11 @@ fn incoming(inbound: &InboundMessage) -> IncomingMessage {
 /// The account's own JID (non-AD phone number).
 pub(super) fn own_jid(client: &Client) -> Option<Jid> {
     client.pn().map(|pn| pn.to_non_ad())
+}
+
+/// GOWA `queueRestrictedBlasts`.
+async fn pause_blasts(device: &DeviceInstance, reason: &str) {
+    if let Some(account) = device.jid() {
+        device.blasts().pause_account(&account, reason).await;
+    }
 }

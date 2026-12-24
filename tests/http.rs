@@ -31,15 +31,19 @@ struct Harness {
 }
 
 async fn harness_with(creds: Vec<Credential>, base: &str, slots: &[&str]) -> Harness {
+    harness_paired(creds, base, slots, "").await
+}
+
+/// Every slot is paired to `jid` on disk but never connects.
+async fn harness_paired(creds: Vec<Credential>, base: &str, slots: &[&str], jid: &str) -> Harness {
     let dir = TempDir::new().unwrap();
     let root = dir.path().join("storages/devices");
     let db = Db::open(&dir.path().join("ruwa.db").to_string_lossy()).unwrap();
     let registry = Registry::new(db.clone());
     for (i, slot) in slots.iter().enumerate() {
-        registry
-            .insert(DeviceRecord::new(slot, slot, i as i64))
-            .await
-            .unwrap();
+        let mut record = DeviceRecord::new(slot, slot, i as i64);
+        record.jid = jid.into();
+        registry.insert(record).await.unwrap();
     }
     let qr_dir = dir.path().join("statics/qrcode");
     let devices = DeviceManager::bootstrap(
@@ -59,7 +63,7 @@ async fn harness_with(creds: Vec<Credential>, base: &str, slots: &[&str]) -> Har
             include_outgoing: false,
             include_raw: false,
             create_default: true,
-            restore_paired: true,
+            restore_paired: jid.is_empty(),
             full_history: None,
             pacing: None,
         },
@@ -74,6 +78,10 @@ async fn harness_with(creds: Vec<Credential>, base: &str, slots: &[&str]) -> Har
         scheduler: ruwa_gateway::usecase::schedule::ScheduleService::new(
             ruwa_gateway::storage::schedule::ScheduleStore::new(db.clone()),
             dir.path().join("storages/scheduled"),
+        ),
+        blasts: ruwa_gateway::usecase::blast::BlastService::new(
+            devices.clone(),
+            dir.path().join("storages/blasts"),
         ),
         call_logs: devices.call_logs().clone(),
         idempotency: ruwa_gateway::http::idempotency::IdempotencyCache::new(),
@@ -2164,9 +2172,8 @@ async fn v10_app_info_and_prometheus_metrics() {
     }
     assert_eq!(body["results"]["webhook_headers"], true);
     // Features ruwa does not have yet stay off.
-    for key in ["blast_sends", "video_calls"] {
-        assert_eq!(body["results"][key], false, "{key}");
-    }
+    assert_eq!(body["results"]["video_calls"], false);
+    assert_eq!(body["results"]["blast_sends"], true);
 
     let (status, text) = raw(&h.app, get("/metrics")).await;
     assert_eq!(status, StatusCode::OK);
@@ -2313,6 +2320,10 @@ async fn v10_voip_routes_gated_by_config_and_status() {
         scheduler: ruwa_gateway::usecase::schedule::ScheduleService::new(
             ruwa_gateway::storage::schedule::ScheduleStore::new(db.clone()),
             dir.path().join("storages/scheduled"),
+        ),
+        blasts: ruwa_gateway::usecase::blast::BlastService::new(
+            devices.clone(),
+            dir.path().join("storages/blasts"),
         ),
         call_logs: devices.call_logs().clone(),
         idempotency: ruwa_gateway::http::idempotency::IdempotencyCache::new(),
@@ -2909,4 +2920,215 @@ async fn chats_label_filter_and_include_labels() {
     assert!(body["results"]["chat_info"].get("labels").is_none());
     let (status, _) = call(&h.app, get("/chats?include_labels=maybe")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+fn blast_form(uri: &str, fields: &[(&str, &str)], csv: &str) -> Request<Body> {
+    let file = ("recipients_csv", "people.csv", "text/csv", csv.as_bytes());
+    multipart(uri, fields, Some(file))
+}
+
+const BLAST_CSV: &str = "phone,name\n12025550101,Sam\n12025550102,Ana\n";
+const BLAST_FIELDS: [(&str, &str); 4] = [
+    ("name", "Appointments"),
+    ("message_type", "text"),
+    ("template", "Hi {{name}}"),
+    ("interval_seconds", "5"),
+];
+
+#[tokio::test]
+async fn blast_lifecycle_contract() {
+    let h = harness_paired(vec![], "", &["a"], "15550000000@s.whatsapp.net").await;
+
+    let (status, body) = call(&h.app, blast_form("/send/blasts/preview", &[], BLAST_CSV)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "code": "SUCCESS",
+            "message": "Blast preview generated",
+            "results": {
+                "total": 2, "valid": 2, "invalid": 0, "estimated_duration_seconds": 2,
+                "variables": ["phone", "name"], "previews": [], "errors": [],
+            }
+        })
+    );
+
+    let (_, body) = call(
+        &h.app,
+        blast_form("/send/blasts/preview", &BLAST_FIELDS, BLAST_CSV),
+    )
+    .await;
+    let sender_ref = body["results"]["sender_ref"].as_str().unwrap().to_owned();
+    assert_eq!(
+        body["results"]["previews"][0],
+        serde_json::json!({"phone": "12025550101", "message": "Hi Sam"})
+    );
+
+    // The same reference on the device, and in the list only when asked for.
+    let (_, body) = call(&h.app, get("/devices/a")).await;
+    assert_eq!(body["results"]["sender_ref"], sender_ref.as_str());
+    let (_, body) = call(&h.app, get("/devices?include_sender_ref=true")).await;
+    assert_eq!(
+        body["results"]["data"][0]["sender_ref"],
+        sender_ref.as_str()
+    );
+    let (_, body) = call(&h.app, get("/devices")).await;
+    assert!(body["results"]["data"][0].get("sender_ref").is_none());
+
+    let mut fields = BLAST_FIELDS.to_vec();
+    fields.push(("sender_ref", &sender_ref));
+    let create = |key: &str| {
+        let mut req = blast_form("/send/blasts", &fields, BLAST_CSV);
+        req.headers_mut()
+            .insert("idempotency-key", key.parse().unwrap());
+        req
+    };
+    let (status, body) = call(&h.app, create("k1")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["message"], "Blast created");
+    let blast = body["results"].clone();
+    let id = blast["id"].as_str().unwrap().to_owned();
+    for (key, value) in [("total", 2), ("pending", 2), ("sending", 0), ("sent", 0)] {
+        assert_eq!(blast[key], value);
+    }
+    assert_eq!(blast["status"], "queued");
+    assert_eq!(blast["interval_seconds"], 5);
+    let (_, replay) = call(&h.app, create("k1")).await;
+    assert_eq!(replay["results"]["id"], id.as_str());
+
+    let (_, body) = call(&h.app, get("/send/blasts?status=queued")).await;
+    assert_eq!(body["message"], "Blasts fetched");
+    assert_eq!(body["results"]["data"][0], blast);
+    assert_eq!(
+        body["results"]["pagination"],
+        serde_json::json!({"total": 1, "limit": 25, "offset": 0})
+    );
+    let (_, body) = call(&h.app, get(&format!("/send/blasts/{id}"))).await;
+    assert_eq!(body["message"], "Blast fetched");
+    let (_, body) = call(
+        &h.app,
+        get(&format!("/send/blasts/{id}/recipients?limit=1&offset=1")),
+    )
+    .await;
+    assert_eq!(body["message"], "Blast recipients fetched");
+    assert_eq!(
+        body["results"],
+        serde_json::json!({
+            "data": [{"row": 3, "phone": "12025550102", "message": "Hi Ana", "status": "pending"}],
+            "pagination": {"total": 2, "limit": 1, "offset": 1},
+        })
+    );
+
+    for (action, expected) in [
+        ("pause", "paused"),
+        ("resume", "queued"),
+        ("cancel", "cancelled"),
+    ] {
+        let uri = format!("/send/blasts/{id}/{action}");
+        let (status, body) = call(&h.app, post_json(&uri, "")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["message"], "Blast updated");
+        assert_eq!(body["results"]["status"], expected);
+    }
+    expect_validation(
+        &h,
+        post_json(&format!("/send/blasts/{id}/pause"), ""),
+        "cannot pause this blast in its current state",
+    )
+    .await;
+
+    // Deleting the slot forgets its Blasts, even when the name is reused.
+    let (status, _) = call(
+        &h.app,
+        Request::delete("/devices/a").body(Body::empty()).unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    call(&h.app, post_json("/devices", r#"{"device_id":"a"}"#)).await;
+    let (_, body) = call(&h.app, get("/send/blasts")).await;
+    assert_eq!(body["results"]["pagination"]["total"], 0);
+}
+
+#[tokio::test]
+async fn blast_request_errors() {
+    let h = harness().await;
+    let form = "send one recipients_csv file using multipart/form-data";
+    expect_validation(&h, post_json("/send/blasts", "{}"), form).await;
+    expect_validation(&h, multipart("/send/blasts", &BLAST_FIELDS, None), form).await;
+    let uri = "/send/blasts/preview";
+    for (fields, message) in [
+        (&[("name", "a"), ("name", "b")][..], "duplicate blast field"),
+        (&[("phone", "1")][..], "unexpected blast form field"),
+        (
+            &[("sender_ref", "x")][..],
+            "sender_ref must be the value from a full preview",
+        ),
+        (
+            &[("scheduled_at", " ")][..],
+            "scheduled_at must be a future RFC3339 timestamp or omitted",
+        ),
+        (
+            &[("interval_seconds", "2.5")][..],
+            "interval_seconds must be an integer",
+        ),
+    ] {
+        expect_validation(&h, blast_form(uri, fields, BLAST_CSV), message).await;
+    }
+    for (query, message) in [
+        ("limit=0", "limit: must be no less than 1."),
+        ("limit=x", "limit: must be an integer."),
+        ("limit=1001", "Limit: must be no greater than 1000."),
+        ("status=sent", "Status: must be a valid value."),
+    ] {
+        expect_validation(&h, get(&format!("/send/blasts?{query}")), message).await;
+    }
+
+    // An unpaired slot can preview but not create.
+    let (status, body) = call(&h.app, blast_form(uri, &BLAST_FIELDS, BLAST_CSV)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body["results"].get("sender_ref").is_none());
+    let (status, body) = call(&h.app, blast_form("/send/blasts", &BLAST_FIELDS, BLAST_CSV)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+
+    let (status, body) = call(&h.app, get("/send/blasts/nope")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["message"], "blast not found");
+
+    for keys in [&[""][..], &["a", "a"][..]] {
+        let mut req = blast_form("/send/blasts", &BLAST_FIELDS, BLAST_CSV);
+        for key in keys {
+            req.headers_mut()
+                .append("idempotency-key", key.parse().unwrap());
+        }
+        let (status, body) = call(&h.app, req).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "INVALID_IDEMPOTENCY_KEY");
+    }
+}
+
+#[tokio::test]
+async fn blast_device_header_keeps_a_raw_plus() {
+    let h = harness_with(vec![], "/gowa", &["a+b", "a b"]).await;
+    let ask = |uri: &str| {
+        Request::get(uri)
+            .header("x-device-id", "a+b")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, _) = call(&h.app, ask("/gowa/send/blasts")).await;
+    assert_eq!(status, StatusCode::OK);
+    call(
+        &h.app,
+        Request::delete("/gowa/devices/a%2Bb")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let (status, body) = call(&h.app, ask("/gowa/send/blasts")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["results"]["device_id"], "a+b");
+    // Everywhere else a raw plus is a space.
+    let (status, _) = call(&h.app, ask("/gowa/send/schedules")).await;
+    assert_eq!(status, StatusCode::OK);
 }

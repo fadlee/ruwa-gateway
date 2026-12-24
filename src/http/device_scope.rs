@@ -23,7 +23,7 @@ pub async fn resolve(State(state): State<AppState>, mut req: Request, next: Next
         .headers()
         .get(DEVICE_ID_HEADER)
         .and_then(|v| v.to_str().ok())
-        .map(|v| decode_device_header(v.trim()))
+        .map(|v| decode_device_header(v.trim(), !is_blast(req.uri().path())))
         .unwrap_or_default();
     if requested.is_empty() {
         requested = query_param(req.uri().query(), "device_id").unwrap_or_default();
@@ -38,11 +38,23 @@ pub async fn resolve(State(state): State<AppState>, mut req: Request, next: Next
     }
 }
 
+fn is_blast(path: &str) -> bool {
+    path.strip_prefix("/send/blasts")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 /// GOWA `url.QueryUnescape` of `X-Device-Id`: clients form-encode spaces as
 /// `+`, so a literal plus must be sent as `%2B` (v10.3.0). An undecodable
 /// value is used as sent.
-fn decode_device_header(v: &str) -> String {
-    percent_encoding::percent_decode_str(&v.replace('+', " "))
+///
+/// The Blast routes read a raw `+` literally (`plus_is_space` = false).
+fn decode_device_header(v: &str, plus_is_space: bool) -> String {
+    let encoded = if plus_is_space {
+        v.replace('+', " ")
+    } else {
+        v.to_owned()
+    };
+    percent_encoding::percent_decode_str(&encoded)
         .decode_utf8()
         .map(|d| d.into_owned())
         .unwrap_or_else(|_| v.to_owned())

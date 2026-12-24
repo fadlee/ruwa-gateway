@@ -54,6 +54,7 @@ pub struct AppState {
     pub settings: Arc<Settings>,
     pub ui: crate::ui::UiAsset,
     pub scheduler: crate::usecase::schedule::ScheduleService,
+    pub blasts: crate::usecase::blast::BlastService,
     pub call_logs: crate::storage::call_log::CallLogStore,
     pub idempotency: idempotency::IdempotencyCache,
     pub voip: crate::usecase::voip::VoipManager,
@@ -81,6 +82,7 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::message::router())
         .merge(routes::newsletter::router())
         .merge(send_routes)
+        .merge(routes::blast::router())
         .merge(routes::user::router())
         .merge(routes::ws::router())
         .layer(middleware::from_fn_with_state(

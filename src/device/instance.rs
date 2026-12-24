@@ -19,6 +19,7 @@ use super::{
 };
 use crate::events::IncomingMessage;
 use crate::storage::{
+    blast::BlastStore,
     chat::ChatStore,
     registry::{DeviceRecord, DeviceWebhook, Registry},
 };
@@ -50,6 +51,7 @@ pub struct DeviceInstance {
     created_at: i64,
     registry: Registry,
     chats: ChatStore,
+    blasts: BlastStore,
     webhook: StdRwLock<DeviceWebhook>,
     proxy_url: StdRwLock<String>,
     /// Per-slot full history request (WAHA `config.noweb.store.fullSync`);
@@ -95,6 +97,7 @@ impl DeviceInstance {
         dir: PathBuf,
         registry: Registry,
         chats: ChatStore,
+        blasts: BlastStore,
         outbox: Option<tokio::sync::mpsc::UnboundedSender<Job>>,
         observer: Option<super::Observer>,
         pacing: Option<Arc<SendPacing>>,
@@ -107,6 +110,7 @@ impl DeviceInstance {
             created_at: record.created_at,
             registry,
             chats,
+            blasts,
             webhook: StdRwLock::new(record.webhook()),
             proxy_url: StdRwLock::new(record.proxy_url.clone()),
             full_history: StdRwLock::new(None),
@@ -292,6 +296,10 @@ impl DeviceInstance {
 
     pub fn chats(&self) -> &ChatStore {
         &self.chats
+    }
+
+    pub fn blasts(&self) -> &BlastStore {
+        &self.blasts
     }
 
     /// Chat-storage partition key (GOWA `deviceIDFromContext`): the account

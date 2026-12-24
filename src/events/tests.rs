@@ -115,6 +115,13 @@ fn image(caption: Option<&str>) -> proto::Message {
     field(|m, v| m.image_message = MessageField::some(v), i)
 }
 
+/// Take a field out of the payload that the example at hand leaves out,
+/// although GOWA sends it and the doc describes it elsewhere.
+fn take(envelope: &mut Value, key: &str) -> Value {
+    let payload = envelope["payload"].as_object_mut().unwrap();
+    payload.remove(key).unwrap_or_default()
+}
+
 /// Doc examples for media omit `sender_display_name`/`is_from_me`; our
 /// fixtures use the doc's sender and push name.
 fn media_msg(id: &str, ts: &str, message: proto::Message) -> IncomingMessage {
@@ -240,14 +247,18 @@ async fn document_both_modes() {
     let msg = field(|m, v| m.document_message = MessageField::some(v), d);
     let m = media_msg("3EB0C127D7BACC83D6A6", "2023-10-15T11:00:00Z", msg);
 
-    let actual = message_envelope(
+    let media_info = json!({ "file_name": "report.pdf" });
+    let mut actual = message_envelope(
         &saving("statics/media/1752404965-document.pdf"),
         &m,
         "628987654321@s.whatsapp.net",
     )
     .await;
+    assert_eq!(take(&mut actual, "media_info"), media_info);
     assert_matches_doc(&actual, &doc_example_n("Document Message", 0));
-    let actual = message_envelope(&FakeResolver::new(&[]), &m, "628987654321@s.whatsapp.net").await;
+    let mut actual =
+        message_envelope(&FakeResolver::new(&[]), &m, "628987654321@s.whatsapp.net").await;
+    assert_eq!(take(&mut actual, "media_info"), media_info);
     assert_matches_doc(&actual, &doc_example_n("Document Message", 1));
 }
 
@@ -457,7 +468,16 @@ async fn mentions() {
         "2023-10-15T10:36:00Z",
         msgx::extended_text("@628987654321 can you check this, @251556368777322?", ci),
     );
-    let actual = message_envelope(&r, &m, "628987654321@s.whatsapp.net").await;
+    let mut actual = message_envelope(&r, &m, "628987654321@s.whatsapp.net").await;
+    // One entry per tag, repeats included, unlike `mentions`.
+    assert_eq!(
+        take(&mut actual, "mentioned_jids"),
+        json!([
+            "628987654321@s.whatsapp.net",
+            "628111111111@s.whatsapp.net",
+            "628987654321@s.whatsapp.net",
+        ])
+    );
     assert_matches_doc(&actual, &doc_example("Mentions"));
 }
 
@@ -1544,5 +1564,250 @@ mod business {
         let actual =
             message_envelope(&FakeResolver::new(&[]), &m, "628987654321@s.whatsapp.net").await;
         assert_matches_doc(&actual, &doc_example("Order Message"));
+    }
+}
+
+/// `### Media Album`, `### Meta Ads Referral`, `### Conversion Attribution
+/// and Media Metadata` and the interactive header media.
+mod metadata {
+    use super::*;
+    use proto::message as pm;
+
+    fn some(s: &str) -> Option<String> {
+        Some(s.into())
+    }
+
+    fn text(context: proto::ContextInfo) -> proto::Message {
+        msgx::extended_text("hi", context)
+    }
+
+    async fn payload(r: &FakeResolver, message: proto::Message) -> Value {
+        let m = media_msg("M", "2023-10-15T12:00:00Z", message);
+        Value::Object(message_payload(r, &m).await.1)
+    }
+
+    fn associated(kind: proto::message_association::AssociationType) -> proto::MessageContextInfo {
+        let mut key = proto::MessageKey::default();
+        key.id = some("3EB0A1B2C3D4E5F6A7B8");
+        let mut association = proto::MessageAssociation::default();
+        association.association_type = Some(kind);
+        association.parent_message_key = MessageField::some(key);
+        let mut info = proto::MessageContextInfo::default();
+        info.message_association = MessageField::some(association);
+        info
+    }
+
+    #[tokio::test]
+    async fn album_header_and_item() {
+        use proto::message_association::AssociationType;
+        let mut album = pm::AlbumMessage::default();
+        album.expected_image_count = Some(3);
+        album.expected_video_count = Some(1);
+        let m = media_msg(
+            "3EB0A1B2C3D4E5F6A7B8",
+            "2023-10-15T11:42:00Z",
+            field(|m, v| m.album_message = MessageField::some(v), album),
+        );
+        let device = "628987654321@s.whatsapp.net";
+        let actual = message_envelope(&FakeResolver::new(&[]), &m, device).await;
+        assert_matches_doc(&actual, &doc_example_n("Media Album", 0));
+
+        let mut item = image(None);
+        item.message_context_info = MessageField::some(associated(AssociationType::MediaAlbum));
+        let m = media_msg("3EB0F1E2D3C4B5A6F7E8", "2023-10-15T11:42:01Z", item.clone());
+        let r = saving("statics/media/1752405121-image.jpeg");
+        let actual = message_envelope(&r, &m, device).await;
+        assert_matches_doc(&actual, &doc_example_n("Media Album", 1));
+
+        // The association can sit outside a wrapper.
+        let mut wrapper = pm::FutureProofMessage::default();
+        wrapper.message = MessageField::some(image(None));
+        let mut wrapped = field(|m, v| m.ephemeral_message = MessageField::some(v), wrapper);
+        wrapped.message_context_info = item.message_context_info.clone();
+        let actual = payload(&r, wrapped).await;
+        assert_eq!(actual["album_id"], "3EB0A1B2C3D4E5F6A7B8");
+
+        item.message_context_info =
+            MessageField::some(associated(AssociationType::HdImageDualUpload));
+        assert!(payload(&r, item).await.get("album_id").is_none());
+    }
+
+    #[tokio::test]
+    async fn meta_ads_referral() {
+        use proto::context_info::{ExternalAdReplyInfo, external_ad_reply_info as ad};
+        let mut info = ExternalAdReplyInfo::default();
+        info.ctwa_clid = some("FAKE_CLID_abc123xyz");
+        info.source_url = some("https://fb.me/fake-ad-link");
+        info.source_id = some("123456789012345");
+        info.r#ref = some("landing_page_01");
+        info.source_app = some("facebook");
+        info.media_type = Some(ad::MediaType::Image);
+        info.title = some("Your Dream Farm");
+        info.body = some("Discover exclusive rural properties in the countryside.");
+        info.thumbnail_url = some("https://example.com/ad-thumbnail.jpg");
+        info.original_image_url = some("https://example.com/ad-image.jpg");
+        info.show_ad_attribution = Some(true);
+        info.click_to_whatsapp_call = Some(false);
+        info.contains_auto_reply = Some(false);
+        info.automated_greeting_message_shown = Some(true);
+        info.greeting_message_body = some("Hello! I want to know more about this ad.");
+        info.source_type = some("ad");
+        info.ad_type = Some(ad::AdType::Ctwa);
+        let mut context = proto::ContextInfo::default();
+        context.external_ad_reply = MessageField::some(info);
+        let body = "Hello! I would like more information about the property.";
+        let mut m = media_msg(
+            "3EB0C127D7BACC83D6B4",
+            "2023-10-15T12:00:00Z",
+            msgx::extended_text(body, context),
+        );
+        m.push_name = "Jane Customer".into();
+        let r = FakeResolver::new(&[]);
+        let actual = message_envelope(&r, &m, "628987654321@s.whatsapp.net").await;
+        let heading = "Meta Ads Referral (Click-to-WhatsApp)";
+        assert_matches_doc(&actual, &doc_example(heading));
+
+        let mut empty = proto::ContextInfo::default();
+        empty.external_ad_reply = MessageField::some(ExternalAdReplyInfo::default());
+        assert!(payload(&r, text(empty)).await.get("referral").is_none());
+    }
+
+    #[tokio::test]
+    async fn conversion_media_info_and_context() {
+        let heading = "Conversion Attribution and Media Metadata";
+        let expected = doc_example(heading);
+        let mut context = proto::ContextInfo::default();
+        context.conversion_source = some("FB_Ads");
+        context.conversion_data = Some(vec![1, 2]);
+        context.entry_point_conversion_source = some("ctwa_ad");
+        context.entry_point_conversion_app = some("instagram");
+        context.entry_point_conversion_delay_seconds = Some(4);
+        context.forwarding_score = Some(6);
+        context.mentioned_jid = vec!["111@lid".into()];
+        context.expiration = Some(86400);
+        let mut message = image(Some("Is this still available?"));
+        let i = message.image_message.as_option_mut().unwrap();
+        i.mimetype = some("image/jpeg");
+        i.file_length = Some(204_800);
+        // SHA-256 of "test", as the example.
+        i.file_sha256 = Some(
+            base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                expected["payload"]["media_info"]["file_sha256"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        i.width = Some(1080);
+        i.height = Some(1350);
+        i.context_info = MessageField::some(context);
+        let mut m = media_msg("3EB0C127D7BACC83D6B5", "2023-10-15T12:05:00Z", message);
+        m.push_name = "Jane Customer".into();
+        let r = FakeResolver::new(&[("111", "628111222333")]);
+        let mut actual = message_envelope(&r, &m, "628987654321@s.whatsapp.net").await;
+        assert_eq!(
+            take(&mut actual, "mentions"),
+            json!(["628111222333@s.whatsapp.net"])
+        );
+        assert_eq!(take(&mut actual, "mentions_lid"), json!(["111@lid"]));
+        assert_matches_doc(&actual, &expected);
+    }
+
+    /// Only the message's own context counts, and zeroes are left out.
+    #[tokio::test]
+    async fn absent_metadata_is_omitted() {
+        let mut quoted = proto::ContextInfo::default();
+        quoted.conversion_source = some("FB_Ads");
+        quoted.forwarding_score = Some(3);
+        quoted.expiration = Some(86400);
+        let mut context = proto::ContextInfo::default();
+        context.stanza_id = some("QUOTED1");
+        context.forwarding_score = Some(0);
+        context.quoted_message = MessageField::some(text(quoted));
+        let actual = payload(&FakeResolver::new(&[]), text(context)).await;
+        for key in [
+            "conversion",
+            "media_info",
+            "forwarding_score",
+            "mentioned_jids",
+            "expiration",
+            "referral",
+            "album_id",
+        ] {
+            assert!(actual.get(key).is_none(), "{key}");
+        }
+    }
+
+    #[tokio::test]
+    async fn media_info_of_each_kind() {
+        let r = FakeResolver::new(&[]);
+        let mut video = pm::VideoMessage::default();
+        video.seconds = Some(7);
+        video.gif_playback = Some(true);
+        let expected = json!({"seconds": 7, "gif_playback": true});
+        for message in [
+            field(
+                |m, v| m.video_message = MessageField::some(v),
+                video.clone(),
+            ),
+            field(|m, v| m.ptv_message = MessageField::some(v), video),
+        ] {
+            assert_eq!(payload(&r, message).await["media_info"], expected);
+        }
+
+        let mut audio = pm::AudioMessage::default();
+        audio.seconds = Some(3);
+        audio.ptt = Some(true);
+        let message = field(|m, v| m.audio_message = MessageField::some(v), audio);
+        let actual = payload(&r, message).await;
+        assert_eq!(actual["media_info"], json!({"seconds": 3, "ptt": true}));
+
+        let mut document = pm::DocumentMessage::default();
+        document.file_name = some("a.pdf");
+        document.file_length = Some(9);
+        let message = field(|m, v| m.document_message = MessageField::some(v), document);
+        let actual = payload(&r, message).await;
+        let expected = json!({"file_name": "a.pdf", "file_length": 9});
+        assert_eq!(actual["media_info"], expected);
+
+        let mut sticker = pm::StickerMessage::default();
+        sticker.width = Some(512);
+        sticker.is_animated = Some(true);
+        sticker.height = Some(0);
+        let message = field(|m, v| m.sticker_message = MessageField::some(v), sticker);
+        let actual = payload(&r, message).await;
+        let expected = json!({"width": 512, "is_animated": true});
+        assert_eq!(actual["media_info"], expected);
+    }
+
+    #[tokio::test]
+    async fn interactive_media_lists_every_header() {
+        use pm::interactive_message as im;
+        let with_header = |media: im::header::Media| {
+            let mut header = im::Header::default();
+            header.media = Some(media);
+            let mut message = pm::InteractiveMessage::default();
+            message.header = MessageField::some(header);
+            message
+        };
+        let mut carousel = im::CarouselMessage::default();
+        carousel.cards = vec![
+            with_header(im::header::Media::ImageMessage(Box::default())),
+            // Not downloadable.
+            with_header(im::header::Media::LocationMessage(Box::default())),
+            with_header(im::header::Media::VideoMessage(Box::default())),
+        ];
+        let mut root = with_header(im::header::Media::DocumentMessage(Box::default()));
+        root.interactive_message =
+            Some(im::InteractiveMessage::CarouselMessage(Box::new(carousel)));
+        let message = field(|m, v| m.interactive_message = MessageField::some(v), root);
+        let actual = payload(&saving("statics/media/x"), message.clone()).await;
+        assert_eq!(
+            actual["interactive_media"],
+            json!(vec!["statics/media/x"; 3])
+        );
+        let actual = payload(&FakeResolver::new(&[]), message).await;
+        assert!(actual.get("interactive_media").is_none());
     }
 }

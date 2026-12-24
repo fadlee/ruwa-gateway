@@ -112,14 +112,15 @@ pub(crate) async fn store_poll_definition(
 }
 
 /// Store a live message (GOWA `handleMessage` → `CreateReaction` /
-/// `CreateMessage`), including revokes and edits.
+/// `CreateMessage`), including revokes and edits. Returns the emoji a removed
+/// reaction had.
 pub async fn store_incoming<R: Resolver>(
     store: &ChatStore,
     r: &R,
     key: &str,
     own: Option<&Jid>,
     m: &IncomingMessage,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<String>> {
     let chat_jid = normalize(r, &m.chat.to_non_ad()).await;
     let sender_jid = normalize(r, &m.sender).await.to_non_ad();
     let chat = chat_jid.to_string();
@@ -143,7 +144,7 @@ pub async fn store_incoming<R: Resolver>(
 
     if let Some((reacted, emoji)) = msgx::reaction(msg) {
         let Some(id) = reacted.id.as_deref().filter(|id| !id.is_empty()) else {
-            return Ok(());
+            return Ok(None);
         };
         let reactor = if m.sender.user.is_empty() && m.is_from_me {
             own.map(|j| j.to_non_ad().to_string()).unwrap_or_default()
@@ -166,7 +167,8 @@ pub async fn store_incoming<R: Resolver>(
     }
 
     if let Some(revoked) = msgx::revoked_id(msg) {
-        return revoke(store, r, key, &chat_jid, &sender, m, revoked).await;
+        revoke(store, r, key, &chat_jid, &sender, m, revoked).await?;
+        return Ok(None);
     }
 
     // The push name is the sender's: on our own messages it would label the
@@ -191,7 +193,8 @@ pub async fn store_incoming<R: Resolver>(
                 })
                 .await?;
         }
-        return apply_edit(store, key, &chat, &sender, m, original, edited).await;
+        apply_edit(store, key, &chat, &sender, m, original, edited).await?;
+        return Ok(None);
     }
 
     let exp = msgx::ephemeral_expiration(msg);
@@ -220,6 +223,9 @@ pub async fn store_incoming<R: Resolver>(
         timestamp: m.timestamp,
         is_from_me: m.is_from_me,
         context_metadata: msgx::context_metadata(msg),
+        referral_metadata: crate::wa::metadata::referral(msg)
+            .map(|v| serde_json::Value::Object(v).to_string())
+            .unwrap_or_default(),
         ..Default::default()
     };
     media_columns(&mut row, msg);
@@ -233,7 +239,8 @@ pub async fn store_incoming<R: Resolver>(
     } else {
         raw_sender
     };
-    store_poll_definition(store, key, &chat, &m.id, &creator, m.timestamp, msg, None).await
+    store_poll_definition(store, key, &chat, &m.id, &creator, m.timestamp, msg, None).await?;
+    Ok(None)
 }
 
 /// GOWA `revokeMessageByAuthor`: only the author, a group admin, or this
@@ -798,6 +805,9 @@ mod tests {
         let mut ci = proto::ContextInfo::default();
         ci.stanza_id = Some("Q".into());
         ci.expiration = Some(604_800);
+        let mut ad = proto::context_info::ExternalAdReplyInfo::default();
+        ad.ctwa_clid = Some("clid".into());
+        ci.external_ad_reply = MessageField::some(ad);
         let m = incoming("1", "999@lid", "999@lid", msgx::extended_text("hello", ci));
         store_incoming(&s, &R, KEY, None, &m).await.unwrap();
 
@@ -810,6 +820,7 @@ mod tests {
         assert_eq!(chat.ephemeral_expiration, 604_800);
         let rows = messages(&s, "628999@s.whatsapp.net").await;
         assert_eq!(rows[0].sender, "628999@s.whatsapp.net");
+        assert_eq!(rows[0].referral_metadata, r#"{"ctwa_clid":"clid"}"#);
         assert_eq!(rows[0].content, "hello");
         assert_eq!(rows[0].context_metadata, r#"{"replied_to_id":"Q"}"#);
 
@@ -858,6 +869,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(listed[0].reactions[0].emoji, "🔥");
+
+        // Taking it back reports the emoji that was there, once.
+        for expected in [Some("🔥"), None] {
+            let mut k = proto::MessageKey::default();
+            k.id = Some("1".into());
+            let mut rm = proto::message::ReactionMessage::default();
+            rm.key = MessageField::some(k);
+            let mut undo = proto::Message::default();
+            undo.reaction_message = MessageField::some(rm);
+            let removed = store_incoming(&s, &R, KEY, None, &incoming("u", chat, chat, undo))
+                .await
+                .unwrap();
+            assert_eq!(removed.as_deref(), expected);
+        }
 
         // Edit by a stranger is ignored; by the author applied.
         let mut edit = protocol(Type::MessageEdit, "1");

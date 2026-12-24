@@ -22,6 +22,7 @@
 
 ## Langkah berikutnya
 
+0. Selisih webhook terhadap GOWA `v10.8.0` yang tersisa: rincian `group.info` dan alasan `device.disconnected` (lihat `PLAN.md`).
 1. Usulkan patch SDK (`<biz>` pemanggil menggantikan turunan) ke upstream `oxidezap/whatsapp-rust` supaya fork bisa dilepas.
 2. Sisa uji akun nyata GOWA v10.8.0: send pacing (`MANUAL-TEST.md` §11), hapus chat, buat newsletter, poll buatan HP B (dekripsi dengan creator LID), interactive ke grup; ikon mute channel (lihat Log 2026-12-22). Bersihkan sisa uji: label `ruwa-uji-2`, mute chat sendiri, mute channel uji. Sisa Blast (`MANUAL-TEST.md` §12): batal, video/file, dan server mati saat pesan sedang dikirim. `/send/interactive` juga dasar untuk ide mode `ruwa waba`.
 3. WAHA: cek timelock aktif bila akun uji suatu saat kena 463.
@@ -242,6 +243,12 @@
 - **WAHA tahap 4**: `server/stop` mengirim SIGTERM (graceful, keluar paksa 10 dtk kemudian) atau SIGKILL (`force`) ke proses sendiri setelah 1 dtk; di build test tidak melakukan apa-apa. Flag autostart sesi tidak diubah, jadi supervisor (Docker) yang menyalakan ulang akan memulihkan sesi. `server/environment` menampilkan nilai env apa adanya, termasuk `WAHA_API_KEY` (sama dengan WAHA; butuh API key). `config.proxy.scheme` sesi kini dihormati (sebelumnya selalu `http`). Probe `connect` tidak memakai kredensial; `http|exit-ip` mengambil maksimal 16 KB body. Rute `media/convert/*` memakai `WorkingSessionParam` → sesi tak ada = 422 (bukan 404). `timeEnforcementEnds` `0` dari SDK → `null` (GOWS `omitzero`). Perubahan capping (termasuk ke `NONE`) menerbitkan ulang WORKING, sama dengan `MessageCappingTracker`.
 
 ## Log
+
+### 2026-12-24 — Metadata webhook `message`
+- `src/wa/metadata.rs`: `referral`, `conversion`, `media_info`, `album_id`; `src/events/message.rs` menambah `album`, `forwarding_score`, `mentioned_jids`, `expiration`, `interactive_media` (hanya saat unduh otomatis aktif, satu path per header termasuk tiap kartu carousel). Golden test dari contoh "Media Album", "Meta Ads Referral", dan "Conversion Attribution and Media Metadata".
+- `referral` juga disimpan sebagai `referral_metadata` pesan masuk (kolomnya sudah ada tetapi selalu kosong). `store_reaction` mengembalikan emoji yang dihapus untuk `removed_reaction`.
+- **Perubahan perilaku**: webhook pesan media kini selalu membawa `media_info`; pesan di chat dengan pesan sementara membawa `expiration`.
+- Membandingkan semua kunci JSON di `webhook-payload.md` dengan kode menemukan dua selisih lain yang belum tercatat: rincian `group.info` dan alasan `device.disconnected`.
 
 ### 2026-12-24 — GOWA `v10.8.0` Langkah 5: Blast
 - Migrasi `000012` (`blasts`, `blast_recipients`, `blast_cooldowns`), `src/storage/blast.rs`, `src/usecase/blast/` (`csv.rs` parser + template, `assets.rs` lampiran, `attempt.rs`, `worker.rs`, `dispatch.rs`), `src/http/routes/blast.rs`. Lampiran di `storages/blasts/<id>/<uuid>/attachment`, dihapus saat Blast selesai/batal.

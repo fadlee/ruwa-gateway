@@ -198,7 +198,8 @@ impl ChatStore {
     // ---- reactions ----
 
     /// Create, update, or (empty emoji) remove a reaction (GOWA `StoreReaction`).
-    pub async fn store_reaction(&self, mut reaction: Reaction) -> anyhow::Result<()> {
+    /// Returns the emoji it removed.
+    pub async fn store_reaction(&self, mut reaction: Reaction) -> anyhow::Result<Option<String>> {
         let now = crate::device::now();
         self.db
             .run(move |c| {
@@ -208,7 +209,13 @@ impl ChatStore {
                     reaction.device_id.clone(),
                 ));
                 if reaction.emoji.is_empty() {
-                    return diesel::delete(key).execute(c);
+                    let removed = key
+                        .clone()
+                        .select(message_reactions::emoji)
+                        .first::<String>(c)
+                        .optional()?;
+                    diesel::delete(key).execute(c)?;
+                    return Ok(removed);
                 }
                 reaction.created_at = now;
                 reaction.updated_at = now;
@@ -227,10 +234,10 @@ impl ChatStore {
                         message_reactions::reaction_timestamp.eq(reaction.reaction_timestamp),
                         message_reactions::updated_at.eq(now),
                     ))
-                    .execute(c)
+                    .execute(c)?;
+                Ok(None)
             })
-            .await?;
-        Ok(())
+            .await
     }
 
     // ---- edits ----

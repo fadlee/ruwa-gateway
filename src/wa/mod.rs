@@ -5,6 +5,7 @@ pub mod business;
 pub mod jid;
 pub mod media;
 pub mod message;
+pub mod metadata;
 pub mod newsletter;
 pub mod proxy;
 pub mod raw;

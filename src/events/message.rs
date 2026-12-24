@@ -9,7 +9,11 @@ use super::{
     IncomingMessage, MESSAGE, MESSAGE_DELETED, MESSAGE_EDITED, MESSAGE_REACTION, MESSAGE_REVOKED,
     MediaRef, Resolver, envelope, from_fields, normalize, rfc3339,
 };
-use crate::wa::{self, Jid, business, message as msgx, proto};
+use crate::wa::{
+    self, Jid, business, message as msgx,
+    metadata::{self, insert_filled, insert_nonzero, insert_some},
+    proto,
+};
 
 /// Build `(event_name, payload)` for a message (GOWA `buildEventPayload`).
 pub async fn message_payload<R: Resolver>(
@@ -159,6 +163,16 @@ pub async fn message_payload<R: Resolver>(
     media_fields(r, download, msg, &mut p).await;
     other_types(msg, &mut p);
     business_types(msg, &mut p);
+    insert_some(&mut p, "referral", metadata::referral(msg));
+    insert_some(&mut p, "album_id", metadata::album_id(&m.message));
+    insert_some(&mut p, "media_info", metadata::media(msg));
+    if let Some(ci) = msgx::context_info(msg) {
+        insert_some(&mut p, "conversion", metadata::conversion(ci));
+        insert_nonzero(&mut p, "forwarding_score", ci.forwarding_score);
+        insert_nonzero(&mut p, "expiration", ci.expiration);
+        let jids = mentioned_jids(r, &ci.mentioned_jid).await;
+        insert_some(&mut p, "mentioned_jids", non_empty(jids));
+    }
     if let Some(poll) = super::poll::prepare(r, m).await {
         if !p.contains_key("body") {
             p.insert("body".into(), poll.body().into());
@@ -283,6 +297,28 @@ async fn media_fields<R: Resolver>(
         )
         .await;
     }
+    // A carousel can have media on every card, so these are a list of paths.
+    // Without auto-download there is nothing usable to list.
+    if let Some(im) = msg.interactive_message.as_option().filter(|_| download) {
+        let mut paths = Vec::new();
+        for media in business::header_media(im) {
+            let media = match media {
+                business::Media::ImageMessage(m) => MediaRef::Image(m),
+                business::Media::VideoMessage(m) => MediaRef::Video(m),
+                business::Media::DocumentMessage(m) => MediaRef::Document(m),
+                _ => continue,
+            };
+            match r.save_media(media).await {
+                Ok(path) => paths.push(path),
+                Err(error) => tracing::error!(%error, "failed to download interactive header"),
+            }
+        }
+        insert_some(p, "interactive_media", non_empty(paths));
+    }
+}
+
+fn non_empty<T>(list: Vec<T>) -> Option<Vec<T>> {
+    (!list.is_empty()).then_some(list)
 }
 
 /// `status@broadcast` (any device suffix), as GOWA `shouldIgnoreImageDownload`.
@@ -312,21 +348,15 @@ fn contact_json(c: &proto::message::ContactMessage) -> Value {
     v
 }
 
-/// Set `key` when the proto field is present, explicit zeroes included
-/// (GOWA `putWebhookField`).
-fn insert_some<T: Into<Value>>(v: &mut Map<String, Value>, key: &str, value: Option<T>) {
-    if let Some(value) = value {
-        v.insert(key.into(), value.into());
-    }
-}
-
-/// Set `key` when the string is not empty (GOWA `putNonEmptyString`).
-fn insert_filled(v: &mut Map<String, Value>, key: &str, value: &Option<String>) {
-    insert_some(v, key, value.clone().filter(|s| !s.is_empty()));
-}
-
 /// GOWA v10 `buildOtherMessageTypes` (contact, contacts array, locations).
 fn other_types(msg: &proto::Message, p: &mut Map<String, Value>) {
+    if let Some(a) = msg.album_message.as_option() {
+        let album = json!({
+            "expected_image_count": a.expected_image_count.unwrap_or_default(),
+            "expected_video_count": a.expected_video_count.unwrap_or_default(),
+        });
+        p.insert("album".into(), album);
+    }
     if let Some(c) = msg.contact_message.as_option() {
         p.insert("contact".into(), contact_json(c));
     }
@@ -343,6 +373,12 @@ fn other_types(msg: &proto::Message, p: &mut Map<String, Value>) {
         insert_some(&mut v, "url", l.url.clone());
         insert_some(&mut v, "is_live", l.is_live);
         insert_some(&mut v, "accuracy_in_meters", l.accuracy_in_meters);
+        insert_some(&mut v, "speed_in_mps", l.speed_in_mps);
+        insert_some(
+            &mut v,
+            "degrees_clockwise_from_magnetic_north",
+            l.degrees_clockwise_from_magnetic_north,
+        );
         insert_some(&mut v, "comment", l.comment.clone());
         p.insert("location".into(), Value::Object(v));
     }
@@ -476,6 +512,20 @@ fn order_json(o: &proto::message::OrderMessage) -> Map<String, Value> {
     insert_filled(&mut v, "seller_jid", &o.seller_jid);
     insert_filled(&mut v, "token", &o.token);
     v
+}
+
+/// GOWA `normalizeMentionedJIDs`: as sent, except that a known LID becomes
+/// its phone JID.
+async fn mentioned_jids<R: Resolver>(r: &R, raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for mention in raw.iter().filter(|j| !j.is_empty()) {
+        let phone = match mention.parse::<Jid>() {
+            Ok(jid) if jid.is_lid() => r.pn_for_lid(&jid).await,
+            _ => None,
+        };
+        out.push(phone.map_or_else(|| mention.clone(), |pn| pn.to_non_ad().to_string()));
+    }
+    out
 }
 
 async fn mention_fields<R: Resolver>(r: &R, raw: &[String], p: &mut Map<String, Value>) {

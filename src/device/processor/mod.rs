@@ -321,7 +321,7 @@ async fn handle(
                     super::backfill::note_group_seen(device, &m.chat);
                 }
                 // Store first, like GOWA, so replies to it resolve at once.
-                if let Err(error) = ingest::store_incoming(
+                let removed_reaction = ingest::store_incoming(
                     device.chats(),
                     &resolver,
                     &device.storage_partition(),
@@ -329,13 +329,17 @@ async fn handle(
                     &m,
                 )
                 .await
-                {
+                .unwrap_or_else(|error| {
                     tracing::error!(device = %device.id(), id = %m.id, %error, "failed to store incoming message");
-                }
+                    None
+                });
                 auto_mark_read(&client, media, &m).await;
                 auto_reply(device, &client, media, &m).await;
                 if webhook.enabled() {
                     let (name, mut payload) = events::message_payload(&resolver, &m).await;
+                    if let Some(emoji) = removed_reaction {
+                        payload.insert("removed_reaction".into(), emoji.into());
+                    }
                     if wants_raw(media, name) {
                         let info = crate::wa::raw::info_json(&inbound.info);
                         payload.insert(

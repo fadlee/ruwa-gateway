@@ -12,7 +12,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::proto::{self, Message, message as pm};
-use pm::interactive_message::{InteractiveMessage as InteractiveKind, header::Media};
+use pm::interactive_message::InteractiveMessage as InteractiveKind;
+pub use pm::interactive_message::header::Media;
 use pm::template_message::{Format, HydratedFourRowTemplate, hydrated_four_row_template::Title};
 
 /// Real carousels are one level deep; this stops a nested one from being
@@ -389,6 +390,22 @@ fn cards(im: &pm::InteractiveMessage) -> &[pm::InteractiveMessage] {
         Some(InteractiveKind::CarouselMessage(carousel)) => &carousel.cards,
         _ => &[],
     }
+}
+
+/// Header media of an interactive message and of every carousel card, in
+/// order (GOWA `collectInteractiveMedia`).
+pub fn header_media(im: &pm::InteractiveMessage) -> Vec<&Media> {
+    fn walk<'a>(im: &'a pm::InteractiveMessage, depth: usize, out: &mut Vec<&'a Media>) {
+        out.extend(im.header.as_option().and_then(|h| h.media.as_ref()));
+        if depth < SUMMARY_MAX_DEPTH {
+            for card in cards(im) {
+                walk(card, depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(im, 0, &mut out);
+    out
 }
 
 /// GOWA `interactiveAsBusinessMessage`; carousel cards are mapped recursively.

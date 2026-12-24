@@ -126,7 +126,9 @@ Acuan: release notes `v10.3.0`–`v10.8.0` + diff `docs/upstream/` `v10.2.0` →
   - [ ] Lepas fork SDK bila patch `<biz>` diterima upstream
   - [x] Carousel tampil di HP bila kartunya seragam (kartu campuran "tidak didukung" di Android)
   - [x] Webhook pesan bisnis masuk dan balasannya (`template`, `buttons`, `product`, `list`, `order`, `selection`, `interactive_reply`, `interactive`)
-  - [ ] Metadata webhook `message` lain: `media_info`, `conversion`, `referral`, `forwarding_score`, `mentioned_jids`, `expiration`, `album`/`album_id`, `interactive_media`
+  - [x] Metadata webhook `message` lain: `media_info`, `conversion`, `referral` (juga `referral_metadata` di `/chat/{jid}/messages`), `forwarding_score`, `mentioned_jids`, `expiration`, `album`/`album_id`, `interactive_media`; `removed_reaction` di `message.reaction`; `speed_in_mps` + arah di `location`
+  - [ ] `group.info` lengkap: `changes`, `changed_by`, `topic`, `picture`, `locked`, `announce`, `ephemeral`, `join_approval`, `invite_link`, `deleted`, `suspended` (sekarang hanya perubahan nama, tanpa `changes`)
+  - [ ] `device.disconnected` dengan `reason` `stream_replaced`, `connect_failure`, `client_outdated` (sekarang hanya `connection_lost`)
 - [x] Langkah 4 — send pacing: `WHATSAPP_SEND_PACING_*`, `429 SEND_PACING_LIMITED` + `Retry-After`, cooldown 15 menit setelah 5 penolakan; jadwal ditunda tanpa memakai jatah percobaan — belum diuji akun nyata
 - [x] Langkah 5 — Blast (`/send/blasts*`, 7 path) + `sender_ref` di `/devices` — diuji akun nyata 2026-12-24 (teks, gambar, jeda, restart)
 - Di luar scope: `/call/video` (butuh worker bertanda tangan GOWA), Postgres (`DB_URI`, `CHAT_STORAGE_URI`), media S3 (`MEDIA_STORAGE`, `S3_*`), Chatwoot

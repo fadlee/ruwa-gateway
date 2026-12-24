@@ -854,6 +854,8 @@ mod tests {
 
     #[test]
     fn pacing_outcomes() {
+        use crate::wa::sdk::{client::ClientError, wacore::socket::error::SocketError};
+
         assert_eq!(
             ack_outcome(&Some(None), "a", 7),
             Outcome::Accepted {
@@ -871,10 +873,9 @@ mod tests {
         assert_eq!(ack_outcome(&None, "a", 7), lost);
         let id = || Some("a".to_owned());
         assert_eq!(send_outcome(&SendError::NotLoggedIn, id()), Outcome::Unsent);
-        assert_eq!(
-            send_outcome(&SendError::Internal("boom".into()), id()),
-            lost
-        );
+        // The socket closed under the send: it may have gone out.
+        let closed = SendError::Client(ClientError::Socket(SocketError::SocketClosed));
+        assert_eq!(send_outcome(&closed, id()), lost);
     }
 
     #[test]

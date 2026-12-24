@@ -17,13 +17,13 @@
   - **Tahap 4 selesai** (kode + test + smoke test server lokal dengan akun nyata, lihat Log): observability (`GET /api/server/status|environment`, `POST /api/server/stop`), media (`POST /api/{session}/media/convert/voice|video`), proxy (`POST /api/proxy/info|probe/connect|http|exit-ip|websocket` dan versi per sesi `POST /api/sessions/{session}/proxy/*`), `GET /api/sessions/{session}/timelock|capping`; `me` kini membawa `reachoutTimelock` + `messageCapping`, dan perubahannya menerbitkan ulang WORKING di `session.status` (`data`). Dengan ini seluruh path WAHA di luar scope (Apps, Api Keys, MCP, passkey, screenshot, debug, buttons/list) sudah tercakup.
   - **Tahap 3 selesai** (kode + test; seluruhnya sudah diuji akun nyata, lihat Log): labels (`/api/{session}/labels*`, 7 endpoint), lids (`/api/{session}/lids*`, 4), status (`/api/{session}/status/*`, 6), channels (`/api/{session}/channels*`, 14), events (`POST /api/{session}/events`); webhook `label.upsert|deleted`, `label.chat.added|deleted`, `event.response(.failed)`.
   - **Tahap 2 selesai** (seluruhnya sudah diuji akun nyata, lihat Log): profile (`/api/{session}/profile*`), presence (`POST|GET /api/{session}/presence*`, subscribe), `calls/reject`, contacts (`/api/contacts/*`, `PUT /api/{session}/contacts/{id}`), chatting tambahan (`sendSticker`, `send/link-custom-preview`, `forwardMessage`, `PUT /api/star`, `reply`, `new-message-id`, `sendPollVote`), chats (16 endpoint `/api/{session}/chats*` + deprecated `GET /api/messages`), groups (39 endpoint `/api/{session}/groups*`); event `presence.update`, `call.received|accepted|rejected`, `poll.vote(.failed)`, `group.v2.join|leave|update|participants|participants.join-request|participants.tag`.
-- **whatsapp-rust rev**: fork `fadlee/whatsapp-rust` branch `send-location-biz`, `1eaae73f439abf8af3aa06106a74d455da1e1db9` = upstream `f09ab9d1` (v0.9.0 + perbaikan) + satu commit (PR upstream #2508); fitur `voip-mlow` + `voip-relay-native`
+- **whatsapp-rust rev**: upstream `oxidezap/whatsapp-rust` `6ccf02b1c0a334059a2f8d2b70b4e29c2aae9251` (v0.9.0 + perbaikan, sampai PR kita #2508); fitur `voip-mlow` + `voip-relay-native`
 - **GOWA acuan**: `v10.8.0` (`d65f21491442a5086d7050add81f48a3c229f248`, snapshot di `docs/upstream/`); fitur `v10.3`–`v10.8` belum lengkap, lihat `PLAN.md`
 
 ## Langkah berikutnya
 
 0. Webhook v10.8.0 yang belum pernah terlihat di akun nyata: `device.disconnected` dengan `stream_replaced`, `connect_failure`, `client_outdated` (hanya test otomatis).
-1. Tunggu PR `oxidezap/whatsapp-rust#2508`. Sesudah diterima: ganti `Cargo.toml` ke rev upstream yang memuatnya, lalu hapus fork.
+1. SDK: upstream sudah maju 3 commit dari rev kita, termasuk #2467 (rute kirim ulang grup); naikkan bersama rilis berikutnya. Fork `fadlee/whatsapp-rust` tidak dipakai rilis mana pun; hanya commit `1363187`–`b74aa37` yang mengambil SDK dari sana, jadi commit itu tak bisa dikompilasi lagi bila fork dihapus.
 2. Sisa uji akun nyata GOWA v10.8.0: send pacing (`MANUAL-TEST.md` §11), hapus chat, buat newsletter, poll buatan HP B (dekripsi dengan creator LID), interactive ke grup; ikon mute channel (lihat Log 2026-12-22). Bersihkan sisa uji: label `ruwa-uji-2`, mute chat sendiri, mute channel uji. Sisa Blast (`MANUAL-TEST.md` §12): `preview` hanya dengan CSV. `/send/interactive` juga dasar untuk ide mode `ruwa waba`.
 3. WAHA: cek timelock aktif bila akun uji suatu saat kena 463.
 4. Sisa Fase 4: newsletter `message-updates|directory` + event `newsletter.joined|left|mute` (lihat catatan newsletter).
@@ -243,6 +243,12 @@
 - **WAHA tahap 4**: `server/stop` mengirim SIGTERM (graceful, keluar paksa 10 dtk kemudian) atau SIGKILL (`force`) ke proses sendiri setelah 1 dtk; di build test tidak melakukan apa-apa. Flag autostart sesi tidak diubah, jadi supervisor (Docker) yang menyalakan ulang akan memulihkan sesi. `server/environment` menampilkan nilai env apa adanya, termasuk `WAHA_API_KEY` (sama dengan WAHA; butuh API key). `config.proxy.scheme` sesi kini dihormati (sebelumnya selalu `http`). Probe `connect` tidak memakai kredensial; `http|exit-ip` mengambil maksimal 16 KB body. Rute `media/convert/*` memakai `WorkingSessionParam` → sesi tak ada = 422 (bukan 404). `timeEnforcementEnds` `0` dari SDK → `null` (GOWS `omitzero`). Perubahan capping (termasuk ke `NONE`) menerbitkan ulang WORKING, sama dengan `MessageCappingTracker`.
 
 ## Log
+
+### 2026-12-25 — SDK kembali ke upstream (`6ccf02b1`)
+- PR #2508 diterima upstream 2026-12-24 tanpa perubahan. `Cargo.toml` pindah dari fork ke `oxidezap/whatsapp-rust`; ikut terbawa 5 commit upstream (error kirim/media/koneksi bertipe, `HttpClient` bertipe, builder panggilan, setelan pratinjau tautan, kode stream error). Tanpa migrasi DB; `whatsapp.desc` sama.
+- `SendError::Internal` diganti banyak varian bernama. `send_outcome` sengaja tidak berubah: varian yang tak disebut tetap `Uncertain` (Blast `unknown`, tidak diulang).
+- SDK kini menyertakan kode stream error di `Disconnected`; webhook tetap `connection_lost`.
+- **Diuji akun nyata** (akun utama): login, teks dan tombol lokasi ke HP B, teks ke grup `Tes ruwa tahap 2`; ketiganya `delivered`, pesan masuk diteruskan tanpa ganda.
 
 ### 2026-12-25 — Uji akun nyata Blast: batal, video, file, server mati
 - Akun utama → HP B dan nomor sendiri, 8 pesan. Batal setelah pesan pertama: baris kedua `cancelled`, tidak terkirim. Video dan PDF dengan caption: `sent`, `delivered`, lampiran terhapus; tampil dan bisa dibuka di HP B, tanpa pesan ganda di keenam uji.

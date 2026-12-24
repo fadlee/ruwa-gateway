@@ -123,7 +123,7 @@ Acuan: release notes `v10.3.0`–`v10.8.0` + diff `docs/upstream/` `v10.2.0` →
   - [x] `WHATSAPP_WEBHOOK_INCLUDE_RAW` (`payload.raw.info|message`; protojson via `prost-reflect` + `src/wa/whatsapp.desc`)
 - [x] Langkah 3 — `POST /send/interactive` (tombol, daftar, minta lokasi, carousel; node `<biz>` sama dengan GOWA) — diuji di HP 2026-12-22, kecuali grup
   - [x] `send_location` memakai node `<biz>` GOWA (fork SDK) — tampil di HP 2026-12-24
-  - [ ] Lepas fork SDK bila patch `<biz>` diterima upstream
+  - [x] Lepas fork SDK (PR upstream #2508 diterima) — 2026-12-25
   - [x] Carousel tampil di HP bila kartunya seragam (kartu campuran "tidak didukung" di Android)
   - [x] Webhook pesan bisnis masuk dan balasannya (`template`, `buttons`, `product`, `list`, `order`, `selection`, `interactive_reply`, `interactive`)
   - [x] Metadata webhook `message` lain: `media_info`, `conversion`, `referral` (juga `referral_metadata` di `/chat/{jid}/messages`), `forwarding_score`, `mentioned_jids`, `expiration`, `album`/`album_id`, `interactive_media`; `removed_reaction` di `message.reaction`; `speed_in_mps` + arah di `location`

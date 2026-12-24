@@ -42,6 +42,7 @@ use crate::{
         sdk::{
             prelude::{Client, SendError, SendOptions, SendRequest},
             protobuf::MessageField,
+            wacore_binary::Node,
         },
     },
 };
@@ -517,6 +518,21 @@ pub(crate) async fn deliver_media(
     text: &str,
     handle: Option<&str>,
 ) -> ApiResult<String> {
+    deliver_extra(device, client, recipient, message, text, handle, Vec::new()).await
+}
+
+/// [`deliver_media`] with extra children for the message stanza (whatsmeow
+/// `SendRequestExtra.AdditionalNodes`). A `<biz>` replaces the one the SDK
+/// derives from the message.
+pub(crate) async fn deliver_extra(
+    device: &DeviceInstance,
+    client: &Client,
+    recipient: &Jid,
+    message: proto::Message,
+    text: &str,
+    handle: Option<&str>,
+    nodes: Vec<Node>,
+) -> ApiResult<String> {
     let pinned_id = PINNED
         .try_with(Clone::clone)
         .ok()
@@ -530,10 +546,11 @@ pub(crate) async fn deliver_media(
             .await
             .map_err(|e| (Outcome::Uncertain { id: pinned }, ApiError::internal(e))),
         None => {
-            let mut request = SendRequest::new(recipient, message.clone());
+            let mut options = SendOptions::default().with_extra_stanza_nodes(nodes);
             if let Some(id) = pinned_id {
-                request = request.with_options(SendOptions::default().with_message_id(id));
+                options = options.with_message_id(id);
             }
+            let request = SendRequest::new(recipient, message.clone()).with_options(options);
             match client.send(request).await {
                 Ok(sent) => Ok(sent.message_id.to_string()),
                 Err(error) => Err((send_outcome(&error, pinned), send_error(error))),

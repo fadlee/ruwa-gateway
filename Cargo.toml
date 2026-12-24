@@ -16,7 +16,9 @@ bundled = ["whatsapp-rust/sqlite-storage-bundled"]
 # WhatsApp protocol. Pinned to a git rev: the 0.7.0 crates.io release enables
 # `simd`, which needs nightly. Only `src/wa/` may import this crate directly.
 # Bump procedure: see docs/PLAN.md "Konvensi kerja".
-whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "a2648edf084c621bc020c82c310bdad65dd1fb65", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "ring", "voip-mlow", "voip-relay-native"] }
+# Fork of oxidezap/whatsapp-rust a2648edf plus one commit: a caller's `<biz>`
+# node replaces the derived one (needed by `send_location` buttons).
+whatsapp-rust = { git = "https://github.com/fadlee/whatsapp-rust", rev = "0e53fe4ec136c1c081382ef9f6e63043a503ba0d", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "ureq-client", "tokio-native", "ring", "voip-mlow", "voip-relay-native"] }
 async-channel = "2"
 
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "sync", "time", "process", "fs"] }

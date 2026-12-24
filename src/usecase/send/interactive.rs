@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value, value::RawValue};
 
 use super::{
-    SendResponse, SendSettings, deliver,
+    SendResponse, SendSettings, deliver_extra,
     media::{is_url, prologue},
     server_time, upload, validate_phone_number,
 };
@@ -25,7 +25,10 @@ use crate::{
         Server, jid,
         media::Uploaded,
         proto::{self, message::interactive_message as im},
-        sdk::{download::MediaType, media::ImageOptions, protobuf::MessageField},
+        sdk::{
+            NodeBuilder, download::MediaType, media::ImageOptions, protobuf::MessageField,
+            wacore_binary::Node,
+        },
     },
 };
 
@@ -363,6 +366,39 @@ fn interactive_message(
     message
 }
 
+/// GOWA `interactiveNodes`: the `<biz>` node that announces the buttons. A
+/// location request needs its own flow name; as `mixed`, WhatsApp accepts the
+/// message and never delivers it. `now` is in unix seconds.
+fn biz_node(first_button: Option<&str>, now: i64) -> Node {
+    let location = first_button == Some("send_location");
+    let (version, name) = if location {
+        ("2", "send_location")
+    } else {
+        ("9", "mixed")
+    };
+    let flow = NodeBuilder::new("native_flow")
+        .attr("v", version)
+        .attr("name", name)
+        .build();
+    let interactive = NodeBuilder::new("interactive")
+        .attr("type", "native_flow")
+        .attr("v", "1")
+        .children([flow])
+        .build();
+    if !location {
+        return NodeBuilder::new("biz").children([interactive]).build();
+    }
+    let quality = NodeBuilder::new("quality_control")
+        .attr("source_type", "third_party")
+        .build();
+    NodeBuilder::new("biz")
+        .attr("actual_actors", "2")
+        .attr("host_storage", "2")
+        .attr("privacy_mode_ts", now.to_string())
+        .children([interactive, quality])
+        .build()
+}
+
 /// The proto of an uploaded card image (GOWA `populateInteractiveCardImage`).
 fn card_image(
     uploaded: &Uploaded,
@@ -415,7 +451,12 @@ pub async fn send_interactive(
         images.push(card_image(&uploaded, width, height, thumbnail));
     }
     let message = interactive_message(&req, images);
-    let message_id = deliver(device, &client, &recipient, message, &req.body).await?;
+    let nodes = vec![biz_node(
+        req.buttons.first().map(|b| b.name.as_str()),
+        crate::device::now(),
+    )];
+    let message_id =
+        deliver_extra(device, &client, &recipient, message, &req.body, None, nodes).await?;
     Ok(SendResponse {
         status: format!(
             "Experimental interactive message accepted for {} at {}; recipient rendering is unverified",
@@ -640,6 +681,30 @@ mod tests {
         assert!(info.device_list_metadata.is_set());
         assert_eq!(info.device_list_metadata_version, Some(2));
         assert_eq!(info.message_secret.as_ref().map(Vec::len), Some(32));
+    }
+
+    #[test]
+    fn biz_nodes_match_gowa() {
+        // GOWA `interactiveNodes`.
+        let flow = |biz: &Node| {
+            let interactive = biz.get_optional_child("interactive").unwrap();
+            let flow = interactive.get_optional_child("native_flow").unwrap();
+            let get = |key| flow.attrs().optional_string(key).unwrap().to_string();
+            (get("v"), get("name"))
+        };
+        let location = biz_node(Some("send_location"), 1_766_000_000);
+        assert_eq!(flow(&location), ("2".into(), "send_location".into()));
+        let ts = location.attrs().optional_string("privacy_mode_ts");
+        assert_eq!(ts.as_deref(), Some("1766000000"));
+        assert!(location.get_optional_child("quality_control").is_some());
+
+        // Carousels have no top-level button.
+        for first in [Some("quick_reply"), Some("cta_url"), None] {
+            let biz = biz_node(first, 1_766_000_000);
+            assert_eq!(flow(&biz), ("9".into(), "mixed".into()));
+            assert!(biz.attrs().optional_string("privacy_mode_ts").is_none());
+            assert!(biz.get_optional_child("quality_control").is_none());
+        }
     }
 
     #[test]

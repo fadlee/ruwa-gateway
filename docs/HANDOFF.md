@@ -27,12 +27,13 @@
 2. Sisa uji akun nyata GOWA v10.8.0: batas kontak baru pada send pacing (`MANUAL-TEST.md` §11; butuh nomor yang belum pernah dihubungi); ikon mute channel (lihat Log 2026-12-22). Sisa Blast (`MANUAL-TEST.md` §12): `preview` hanya dengan CSV. `/send/interactive` juga dasar untuk ide mode `ruwa waba`.
 3. WAHA: cek timelock aktif bila akun uji suatu saat kena 463.
 4. Uji live riwayat penuh: `WHATSAPP_FULL_HISTORY_SYNC=true` (`ruwa gowa`) atau sesi WAHA dengan `config.noweb.store.fullSync: true`; pairing slot **baru** (nomor kedua, jangan slot `default`), lalu cek potongan `FULL` masuk dan chat lama muncul di `/chats` + `/chat/{jid}/messages` (WAHA: `/api/{session}/chats`).
-6. Rilis: tanda tangani APK Android dengan kunci tetap (rahasia GitHub) supaya bisa di-upgrade; gabungkan dua build macOS dalam satu job supaya sekali antre.
+5. Rilis: tanda tangani APK Android dengan kunci tetap (rahasia GitHub) supaya bisa di-upgrade.
 
 ## Keputusan yang sudah diambil
 
 | Tanggal | Keputusan | Alasan |
 |---|---|---|
+| 2026-12-25 | Workflow Release: kedua build macOS dalam satu job `macos` (satu `cargo build` dengan dua `--target`), bukan dua entri matrix; nama arsip tetap | runner macOS sering habis dan GitHub membatalkan job yang antre 15 menit; satu job = sekali antre, dan proc macro cukup dikompilasi sekali |
 | 2026-12-24 | Blast: penerima `sent` hanya bila server WhatsApp benar-benar meng-ack (ditunggu 60 dtk, bukan 5 dtk seperti kirim biasa); tanpa ack = `unknown` dan **tidak pernah** diulang. Tahap kirim dilacak lewat task-local `ATTEMPT` di `deliver_media` | sama dengan GOWA; mengulang kirim yang tak pasti berarti risiko pesan ganda |
 | 2026-12-24 | Blast: waktu di tabel `blasts*` disimpan dalam **milidetik** (tabel lain detik); jeda dihitung dari akhir percobaan sebelumnya, per akun (`blast_cooldowns`, tidak ikut terhapus saat slot dihapus) | jeda minimum 2 dtk perlu presisi di bawah detik |
 | 2026-12-24 | Error 463, `TemporaryBan`, dan `ReachoutTimelockUpdate` aktif menjeda semua Blast akun itu (`BlastStore::pause_account`); melanjutkan harus manual. Bila tulis DB gagal, akun tetap diblokir di memori sampai berhasil | sama dengan GOWA |
@@ -243,6 +244,10 @@
 - **WAHA tahap 4**: `server/stop` mengirim SIGTERM (graceful, keluar paksa 10 dtk kemudian) atau SIGKILL (`force`) ke proses sendiri setelah 1 dtk; di build test tidak melakukan apa-apa. Flag autostart sesi tidak diubah, jadi supervisor (Docker) yang menyalakan ulang akan memulihkan sesi. `server/environment` menampilkan nilai env apa adanya, termasuk `WAHA_API_KEY` (sama dengan WAHA; butuh API key). `config.proxy.scheme` sesi kini dihormati (sebelumnya selalu `http`). Probe `connect` tidak memakai kredensial; `http|exit-ip` mengambil maksimal 16 KB body. Rute `media/convert/*` memakai `WorkingSessionParam` → sesi tak ada = 422 (bukan 404). `timeEnforcementEnds` `0` dari SDK → `null` (GOWS `omitzero`). Perubahan capping (termasuk ke `NONE`) menerbitkan ulang WORKING, sama dengan `MessageCappingTracker`.
 
 ## Log
+
+### 2026-12-25 — Build macOS rilis dalam satu job
+- `release.yml`: job `macos` menggantikan `darwin_amd64` + `darwin_arm64`; `docker` dan `release` tetap menunggu semua build. Paket diperiksa sebelum diunggah: arsitektur lewat `lipo -archs`, dan versi dengan menjalankan binary arm64. Artifact workflow kini `binary-darwin` (berisi dua zip); isi halaman rilis tidak berubah.
+- Skrip pengemasan disimulasikan lokal (normal, arsitektur salah, versi salah) dan lolos `actionlint` (hanya saran gaya).
 
 ### 2026-12-25 — Rilis `v0.3.0`
 - Naik minor: kontrak GOWA `v10.8.0` (Blast, interactive, send pacing, labels, poll, channel, webhook lengkap), pencarian channel WAHA, SDK v0.9.0+. Perubahan perilaku: flag `--account-validation` dan `--webhook-retry-delay` ditolak, `order.title`, `group.info` dengan `changes`, forward media tepat sekali, migrasi DB satu arah (cadangkan `storages/` dulu).

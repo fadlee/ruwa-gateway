@@ -65,18 +65,6 @@ jobs:
             target: i686-unknown-linux-musl
             build: zigbuild
             docker: false
-          - os: darwin
-            arch: amd64
-            runner: macos-15
-            target: x86_64-apple-darwin
-            build: cargo
-            docker: false
-          - os: darwin
-            arch: arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
-            build: cargo
-            docker: false
           - os: windows
             arch: amd64
             runner: windows-2022
@@ -201,9 +189,60 @@ jobs:
             ruwa-gateway_*.zip.sha256
             out/
 
+  # Both macOS archives come from one job: GitHub has few macOS machines and
+  # cancels a job that waits 15 minutes for one, so queue only once. One cargo
+  # call also compiles build scripts and proc macros once for both targets.
+  macos:
+    name: build darwin (amd64, arm64)
+    needs: version
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97"
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-darwin
+
+      - name: Build
+        run: |
+          cargo build --release --locked --features bundled \
+            --target x86_64-apple-darwin --target aarch64-apple-darwin
+
+      - name: Package
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          package() { # <archive arch> <rust target> <lipo arch>
+            local bin="target/$2/release/ruwa-gateway" stage="dist_pkg/$1"
+            local archive="ruwa-gateway_${VERSION}_darwin_$1.zip"
+            [ "$(lipo -archs "$bin")" = "$3" ]
+            mkdir -p "$stage"
+            cp "$bin" README.md "$stage/"
+            [ ! -f LICENSE ] || cp LICENSE "$stage/"
+            (cd "$stage" && zip -9 "../../$archive" *)
+            shasum -a 256 "$archive" > "$archive.sha256"
+          }
+          package amd64 x86_64-apple-darwin x86_64
+          package arm64 aarch64-apple-darwin arm64
+          [ "$(target/aarch64-apple-darwin/release/ruwa-gateway version)" = "ruwa-gateway $VERSION" ]
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-darwin
+          if-no-files-found: error
+          path: |
+            ruwa-gateway_*.zip
+            ruwa-gateway_*.zip.sha256
+
   docker:
     name: docker image
-    needs: [version, binaries]
+    needs: [version, binaries, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -252,7 +291,7 @@ jobs:
   release:
     name: github release
     if: github.ref_type == 'tag'
-    needs: [binaries, docker]
+    needs: [binaries, macos, docker]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

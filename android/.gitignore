@@ -2,6 +2,9 @@
 build/
 app/build/
 local.properties
+*.p12
+*.jks
+*.keystore
 *.iml
 .idea/
 app/src/main/jniLibs/**/*.so

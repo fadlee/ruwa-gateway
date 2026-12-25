@@ -65,7 +65,7 @@ jobs:
           path: out/arm64-v8a/libruwa.so
 
   apk:
-    name: build debug apk
+    name: build signed apk
     needs: [rust-android]
     if: always() && (needs.rust-android.result == 'success' || needs.rust-android.result == 'skipped')
     runs-on: ubuntu-24.04
@@ -73,6 +73,17 @@ jobs:
       actions: read
       contents: read
     steps:
+      # Never fall back to a throwaway key: such an APK cannot be upgraded.
+      - name: Check signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Set ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD (see android/README.md)"
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
 
       - name: Download binary from build job
@@ -110,13 +121,26 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Build Debug APK
+      - name: Build signed APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/ruwa-release.p12
+        run: |
+          trap 'rm -f "$ANDROID_KEYSTORE_FILE"' EXIT
+          (umask 077; printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE_FILE")
+          gradle assembleRelease --no-daemon
+
+      - name: Verify APK signature
+        run: |
+          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs \
+            android/app/build/outputs/apk/release/app-release.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ruwa-gateway-android-debug-apk
+          name: ruwa-gateway-android-apk
           if-no-files-found: error
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: android/app/build/outputs/apk/release/app-release.apk

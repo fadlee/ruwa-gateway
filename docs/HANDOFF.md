@@ -27,12 +27,13 @@
 2. Sisa uji akun nyata GOWA v10.8.0: batas kontak baru pada send pacing (`MANUAL-TEST.md` §11; butuh nomor yang belum pernah dihubungi); ikon mute channel (lihat Log 2026-12-22). Sisa Blast (`MANUAL-TEST.md` §12): `preview` hanya dengan CSV. `/send/interactive` juga dasar untuk ide mode `ruwa waba`.
 3. WAHA: cek timelock aktif bila akun uji suatu saat kena 463.
 4. Uji live riwayat penuh: `WHATSAPP_FULL_HISTORY_SYNC=true` (`ruwa gowa`) atau sesi WAHA dengan `config.noweb.store.fullSync: true`; pairing slot **baru** (nomor kedua, jangan slot `default`), lalu cek potongan `FULL` masuk dan chat lama muncul di `/chats` + `/chat/{jid}/messages` (WAHA: `/api/{session}/chats`).
-5. Rilis: tanda tangani APK Android dengan kunci tetap (rahasia GitHub) supaya bisa di-upgrade.
+5. Rilis: kode penandatanganan APK sudah siap; tinggal **user** membuat kunci (`android/create-keystore.sh`), mengisi secret `ANDROID_KEYSTORE_BASE64` + `ANDROID_KEYSTORE_PASSWORD`, dan menyimpan cadangannya (`android/README.md` §3). Setelah itu jalankan workflow "Android APK" sekali, coba di HP, dan catat SHA-256 sertifikatnya di sini.
 
 ## Keputusan yang sudah diambil
 
 | Tanggal | Keputusan | Alasan |
 |---|---|---|
+| 2026-12-26 | APK rilis = build **release** (bukan debug) dengan satu kunci tetap dari secret GitHub; workflow gagal bila secret kosong, tidak pernah memakai kunci sementara. Kunci tidak boleh diganti | Android hanya mau menimpa aplikasi dengan tanda tangan yang sama; build debug juga membuka data aplikasi lewat `adb run-as` |
 | 2026-12-25 | Workflow Release: kedua build macOS dalam satu job `macos` (satu `cargo build` dengan dua `--target`), bukan dua entri matrix; nama arsip tetap | runner macOS sering habis dan GitHub membatalkan job yang antre 15 menit; satu job = sekali antre, dan proc macro cukup dikompilasi sekali |
 | 2026-12-24 | Blast: penerima `sent` hanya bila server WhatsApp benar-benar meng-ack (ditunggu 60 dtk, bukan 5 dtk seperti kirim biasa); tanpa ack = `unknown` dan **tidak pernah** diulang. Tahap kirim dilacak lewat task-local `ATTEMPT` di `deliver_media` | sama dengan GOWA; mengulang kirim yang tak pasti berarti risiko pesan ganda |
 | 2026-12-24 | Blast: waktu di tabel `blasts*` disimpan dalam **milidetik** (tabel lain detik); jeda dihitung dari akhir percobaan sebelumnya, per akun (`blast_cooldowns`, tidak ikut terhapus saat slot dihapus) | jeda minimum 2 dtk perlu presisi di bawah detik |
@@ -244,6 +245,12 @@
 - **WAHA tahap 4**: `server/stop` mengirim SIGTERM (graceful, keluar paksa 10 dtk kemudian) atau SIGKILL (`force`) ke proses sendiri setelah 1 dtk; di build test tidak melakukan apa-apa. Flag autostart sesi tidak diubah, jadi supervisor (Docker) yang menyalakan ulang akan memulihkan sesi. `server/environment` menampilkan nilai env apa adanya, termasuk `WAHA_API_KEY` (sama dengan WAHA; butuh API key). `config.proxy.scheme` sesi kini dihormati (sebelumnya selalu `http`). Probe `connect` tidak memakai kredensial; `http|exit-ip` mengambil maksimal 16 KB body. Rute `media/convert/*` memakai `WorkingSessionParam` → sesi tak ada = 422 (bukan 404). `timeEnforcementEnds` `0` dari SDK → `null` (GOWS `omitzero`). Perubahan capping (termasuk ke `NONE`) menerbitkan ulang WORKING, sama dengan `MessageCappingTracker`.
 
 ## Log
+
+### 2026-12-26 — Penandatanganan APK Android dengan kunci tetap
+- `android/app/build.gradle.kts`: `signingConfigs.release` dari env `ANDROID_KEYSTORE_FILE` + `ANDROID_KEYSTORE_PASSWORD` (PKCS#12, alias `ruwa`); tanpa env, build debug tetap jalan dan build release tidak ditandatangani. `android/create-keystore.sh` membuat kunci (hanya butuh `openssl`, menolak menimpa file).
+- Workflow "Android APK": `assembleRelease`, cek secret, `apksigner verify --print-certs`. Artifact kini `ruwa-gateway-android-apk` berisi `app-release.apk`.
+- Diuji lokal di Docker (kunci percobaan, `libruwa.so` tiruan): APK bertanda tangan, sidik jari cocok; build tanpa kunci juga lulus; `actionlint` hanya saran gaya. Belum: workflow di GitHub dengan kunci asli dan pemasangan di HP.
+- Pengguna APK sampai `v0.3.0` harus hapus-pasang satu kali terakhir; sebut di catatan rilis berikutnya.
 
 ### 2026-12-25 — Build macOS rilis dalam satu job
 - `release.yml`: job `macos` menggantikan `darwin_amd64` + `darwin_arm64`; `docker` dan `release` tetap menunggu semua build. Paket diperiksa sebelum diunggah: arsitektur lewat `lipo -archs`, dan versi dengan menjalankan binary arm64. Artifact workflow kini `binary-darwin` (berisi dua zip); isi halaman rilis tidak berubah.

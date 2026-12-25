@@ -156,7 +156,7 @@ Archives follow GOWA's naming (`ruwa-gateway_<version>_<os>_<arch>.zip` plus `ch
 - `linux`: `amd64`, `arm64`, `armv7`, `386` (static musl, SQLite embedded)
 - `darwin`: `amd64`, `arm64`
 - `windows`: `amd64`, `386`
-- `android`: `arm64` (command-line binary, plus a debug APK of the wrapper app; see [android/README.md](android/README.md))
+- `android`: `arm64` (command-line binary, plus a signed APK of the wrapper app; see [android/README.md](android/README.md))
 
 A multi-arch Docker image (`linux/amd64`, `linux/arm64`, `linux/arm/v7`) is published to GHCR.
 `.github/workflows/release.yml` runs when a `vX.Y.Z` tag is pushed. The tag must match `version` in

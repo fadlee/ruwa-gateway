@@ -515,16 +515,16 @@ async fn handle(
             {
                 tracing::warn!(device = %device.id(), %error, "failed to update archive state");
             }
-            let ts = update
+            let ts_millis = update
                 .action_timestamp
-                .map_or_else(super::now, |t| t.as_secs());
+                .map_or_else(|| chrono::Utc::now().timestamp_millis(), |t| t.as_millis());
             let mut env = events::chat_archive_envelope(
                 &resolver,
                 &update.jid,
                 archived,
                 update.from_full_sync,
                 &device.jid().unwrap_or_default(),
-                ts,
+                ts_millis,
             )
             .await;
             add_session_id(device, &mut env);

@@ -222,7 +222,7 @@ async fn download(
     if res.file_url.is_empty()
         && let Some(path) = public_static_path(&res.file_path)
     {
-        res.file_url = origin.url(&state.settings.base_path, &path);
+        res.file_url = crate::http::scopes::static_url(&origin, &state, &device, &path).await;
     }
     Ok(response::success(res.status.clone(), res))
 }

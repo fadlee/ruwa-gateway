@@ -145,7 +145,7 @@ async fn download(
     let mut res =
         newsletter::download_media(&device, &server_id, &q.newsletter_id, &media_dir).await?;
     if let Some(path) = public_static_path(&res.file_path) {
-        res.file_url = origin.url(&state.settings.base_path, &path);
+        res.file_url = crate::http::scopes::static_url(&origin, &state, &device, &path).await;
     }
     Ok(response::success(res.status.clone(), res))
 }

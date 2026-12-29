@@ -45,7 +45,7 @@ pub async fn resolve(State(state): State<AppState>, mut req: Request, next: Next
             Ok(_) => {
                 return ApiError::new(
                     StatusCode::FORBIDDEN,
-                    "FORBIDDEN",
+                    "ACCESS_DENIED",
                     "API key is not authorized for this device",
                 )
                 .into_response();
@@ -59,7 +59,7 @@ pub async fn resolve(State(state): State<AppState>, mut req: Request, next: Next
             if device.has_api_key() {
                 return ApiError::new(
                     StatusCode::FORBIDDEN,
-                    "FORBIDDEN",
+                    "ACCESS_DENIED",
                     "this device requires its Device API key",
                 )
                 .into_response();

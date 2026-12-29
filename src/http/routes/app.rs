@@ -136,7 +136,13 @@ async fn prometheus_metrics(State(state): State<AppState>) -> Response {
         .into_response()
 }
 
-/// GOWA `fmt.Sprintf("%s://%s%s/%s", c.Scheme(), c.Host(), AppBasePath, ImagePath)`.
-pub(crate) fn qr_link(origin: &PublicOrigin, state: &AppState, image_path: &str) -> String {
-    origin.url(&state.settings.base_path, &format!("/{image_path}"))
+/// GOWA `fmt.Sprintf("%s://%s%s/%s", c.Scheme(), c.Host(), AppBasePath, ImagePath)`,
+/// signed with `device_id` and `sig` whenever any Device API key is active.
+pub(crate) async fn qr_link(
+    origin: &PublicOrigin,
+    state: &AppState,
+    device: &crate::device::DeviceInstance,
+    image_path: &str,
+) -> String {
+    crate::http::scopes::static_url(origin, state, device, &format!("/{image_path}")).await
 }

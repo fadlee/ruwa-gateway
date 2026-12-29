@@ -2039,3 +2039,72 @@ mod metadata {
         assert!(actual.get("interactive_media").is_none());
     }
 }
+
+#[tokio::test]
+async fn chat_archive_matches_doc() {
+    let marker = "## Chat Archive Events\n";
+    let start = DOC.find(marker).expect("Chat Archive Events heading");
+    let rest = &DOC[start..];
+    let open = rest.find("```json\n").expect("json block") + "```json\n".len();
+    let close = rest[open..].find("```").expect("block end") + open;
+    let expected: Value = serde_json::from_str(&rest[open..close]).expect("valid json");
+
+    let ts = chrono::DateTime::parse_from_rfc3339("2026-11-30T21:40:12.345Z")
+        .unwrap()
+        .timestamp_millis();
+    let chat: Jid = "628987654321@s.whatsapp.net".parse().unwrap();
+    let mut env = chat_archive_envelope(&FakeResolver::new(&[]), &chat, true, false, "", ts).await;
+    stamp_v10(
+        &mut env,
+        "my-device",
+        Some("628123456789@s.whatsapp.net"),
+        0,
+    );
+    assert_eq!(Value::Object(env), expected);
+
+    // LID chat resolves chat_id to PN while preserving chat_lid.
+    let lid: Jid = "123456789@lid".parse().unwrap();
+    let mut lid_env = chat_archive_envelope(
+        &FakeResolver::new(&[("123456789", "628987654321")]),
+        &lid,
+        false,
+        false,
+        "",
+        ts,
+    )
+    .await;
+    stamp_v10(
+        &mut lid_env,
+        "my-device",
+        Some("628123456789@s.whatsapp.net"),
+        0,
+    );
+    assert_eq!(lid_env["payload"]["chat_id"], "628987654321@s.whatsapp.net");
+    assert_eq!(lid_env["payload"]["chat_lid"], "123456789@lid");
+    assert_eq!(lid_env["payload"]["archived"], false);
+}
+
+#[test]
+fn device_qr_matches_doc() {
+    let expected = doc_example("Device QR");
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-25T09:00:00Z")
+        .unwrap()
+        .timestamp();
+    let payload = qr_payload(
+        "code",
+        1798185600007,
+        Some("https://wa.me/settings/linked_devices#2@AbCdEf..."),
+        Some(60),
+        now,
+    );
+    let actual = Value::Object(device_envelope(DEVICE_QR, "org_2", None, payload, now));
+    assert_eq!(actual, expected);
+
+    // Non-code statuses omit qr_code and expiry fields.
+    let ended = qr_payload("timeout", 1798185600008, None, None, now);
+    assert_eq!(
+        ended,
+        json!({ "status": "timeout", "sequence": 1798185600008i64 })
+    );
+    assert!(next_device_sequence() < next_device_sequence());
+}

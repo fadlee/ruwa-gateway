@@ -59,6 +59,12 @@ async fn upgrade(
         .unwrap_or_default()
         .trim();
     if events_raw.is_empty() {
+        if device_subprotocol {
+            return crate::http::scopes::access_denied(
+                "events query parameter is required for Device API key WebSocket connections",
+            )
+            .into_response();
+        }
         return ws.on_upgrade(move |socket| serve_dashboard(socket, state));
     }
 

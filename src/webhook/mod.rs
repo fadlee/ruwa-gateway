@@ -608,6 +608,10 @@ mod tests {
     fn empty_allow_list_allows_all() {
         assert!(event_allowed(&[], "message"));
         assert!(event_allowed(&[" ".into()], "message"));
+        // GOWA v10.10.0: `device.qr` is excluded unless explicitly listed.
+        assert!(!event_allowed(&[], "device.qr"));
+        assert!(event_allowed(&["device.qr".into()], "device.qr"));
+        assert!(event_allowed(&["DEVICE.QR".into()], "device.qr"));
     }
 
     #[test]

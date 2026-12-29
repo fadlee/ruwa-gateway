@@ -27,6 +27,7 @@ use tower::ServiceExt;
 struct Harness {
     app: Router,
     db: Db,
+    devices: Arc<DeviceManager>,
     _dir: TempDir,
 }
 
@@ -74,6 +75,7 @@ async fn harness_paired(creds: Vec<Credential>, base: &str, slots: &[&str], jid:
     .await
     .unwrap();
     std::fs::write(qr_dir.join("probe.png"), b"png").unwrap();
+    let devices_ref = devices.clone();
     let state = AppState {
         scheduler: ruwa_gateway::usecase::schedule::ScheduleService::new(
             ruwa_gateway::storage::schedule::ScheduleStore::new(db.clone()),
@@ -112,6 +114,93 @@ async fn harness_paired(creds: Vec<Credential>, base: &str, slots: &[&str], jid:
     Harness {
         app: router(state),
         db,
+        devices: devices_ref,
+        _dir: dir,
+    }
+}
+
+async fn harness_secure(creds: Vec<Credential>, slots: &[&str]) -> Harness {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("storages/devices");
+    let db = Db::open(&dir.path().join("ruwa.db").to_string_lossy()).unwrap();
+    let registry = Registry::new(db.clone());
+    for (i, slot) in slots.iter().enumerate() {
+        registry
+            .insert(DeviceRecord::new(slot, slot, i as i64))
+            .await
+            .unwrap();
+    }
+    let qr_dir = dir.path().join("statics/qrcode");
+    let media_dir = dir.path().join("statics/media");
+    let devices = DeviceManager::bootstrap(
+        DeviceOptions {
+            root,
+            qr_dir: qr_dir.clone(),
+            os: "Chrome".into(),
+            media_dir: media_dir.clone(),
+            auto_download_media: true,
+            ignore_status_media: false,
+            all_device_receipts: false,
+            auto_reject_call: false,
+            auto_mark_read: false,
+            auto_reply: String::new(),
+            presence: Default::default(),
+            proxy: None,
+            include_outgoing: false,
+            include_raw: false,
+            create_default: true,
+            restore_paired: true,
+            full_history: None,
+            pacing: None,
+        },
+        db.clone(),
+        Dispatcher::new(WebhookConfig::default()).unwrap(),
+        None,
+    )
+    .await
+    .unwrap();
+    std::fs::write(qr_dir.join("probe.png"), b"png").unwrap();
+    std::fs::write(media_dir.join("doc.txt"), b"hello").unwrap();
+    let devices_ref = devices.clone();
+    let state = AppState {
+        scheduler: ruwa_gateway::usecase::schedule::ScheduleService::new(
+            ruwa_gateway::storage::schedule::ScheduleStore::new(db.clone()),
+            dir.path().join("storages/scheduled"),
+        ),
+        blasts: ruwa_gateway::usecase::blast::BlastService::new(
+            devices.clone(),
+            dir.path().join("storages/blasts"),
+        ),
+        call_logs: devices.call_logs().clone(),
+        idempotency: ruwa_gateway::http::idempotency::IdempotencyCache::new(),
+        voip: devices.voip().clone(),
+        ui: ruwa_gateway::ui::UiAsset::new(ruwa_gateway::ui::UiConfig {
+            enabled: true,
+            auto_update: false,
+            repo: "aldinokemal/gowa-ui".into(),
+            asset_name: "gowa-ui.html".into(),
+            update_interval: std::time::Duration::from_secs(3 * 3600),
+            github_token: String::new(),
+            pinned_sha256: String::new(),
+            api_base: "https://api.github.com".into(),
+            cache_dir: dir.path().join("storages/ui"),
+        }),
+        credentials: Arc::new(creds),
+        devices,
+        settings: Arc::new(Settings {
+            os: "Chrome".into(),
+            base_path: String::new(),
+            cors_allowed_origins: vec![],
+            trusted_origins: vec![],
+            trusted_proxies: vec![],
+            statics_require_auth: true,
+            voip_enabled: false,
+        }),
+    };
+    Harness {
+        app: router(state),
+        db,
+        devices: devices_ref,
         _dir: dir,
     }
 }
@@ -899,6 +988,106 @@ mod websocket {
         let ev = next_json(&mut ws).await;
         assert_eq!(ev["code"], "DEVICE_LOGGED_OUT");
         assert_eq!(ev["message"], "Device default logged out (slot kept)");
+    }
+
+    #[tokio::test]
+    async fn streams_filtered_events_and_enforces_device_api_key() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let h = harness_secure(cred(), &["a", "b"]).await;
+        let addr = serve(&h).await;
+        let auth = STANDARD.encode("u:p");
+
+        // 1. Basic Auth subscriber receives only matching device & events.
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!(
+            "ws://{addr}/ws?device_id=a&events=message,chat.archive&authorization={auth}"
+        ))
+        .await
+        .unwrap();
+
+        let make_env = |device_id: &str, event: &str, with_raw: bool| {
+            let mut payload = serde_json::Map::new();
+            payload.insert("body".into(), "hi".into());
+            if with_raw {
+                payload.insert("raw".into(), serde_json::json!({"secret": true}));
+            }
+            let mut env = serde_json::Map::new();
+            env.insert("event".into(), event.into());
+            env.insert("device_id".into(), device_id.into());
+            env.insert("payload".into(), Value::Object(payload));
+            env
+        };
+
+        // Other device + unsubscribed event are ignored.
+        h.devices
+            .hub()
+            .publish_event("b", "message", make_env("b", "message", false));
+        h.devices
+            .hub()
+            .publish_event("a", "message.ack", make_env("a", "message.ack", false));
+        h.devices
+            .hub()
+            .publish_event("a", "chat.archive", make_env("a", "chat.archive", false));
+
+        let ev = next_json(&mut ws).await;
+        assert_eq!(ev["code"], "WEBHOOK_EVENT");
+        assert_eq!(ev["message"], "chat.archive");
+        assert_eq!(ev["result"]["device_id"], "a");
+
+        // 2. Issuing a Device API key disconnects existing sockets for device `a`.
+        let (status, issued) = call(
+            &h.app,
+            authed(req(
+                "POST",
+                "/devices/a/api-key",
+                r#"{"scopes":["whatsapp:read"]}"#,
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let key = issued["results"]["api_key"].as_str().unwrap().to_owned();
+
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            .await
+            .expect("disconnect on key issue");
+        assert!(matches!(closed, None | Some(Ok(Message::Close(_)))));
+
+        // 3. Connect with Device API key via Sec-WebSocket-Protocol (`gowa.device, <key>`).
+        let mut ws_req = format!("ws://{addr}/ws?events=*")
+            .into_client_request()
+            .unwrap();
+        ws_req.headers_mut().insert(
+            "sec-websocket-protocol",
+            format!("gowa.device, {key}").parse().unwrap(),
+        );
+        let (mut dev_ws, resp) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
+        assert_eq!(
+            resp.headers()
+                .get("sec-websocket-protocol")
+                .and_then(|v| v.to_str().ok()),
+            Some("gowa.device")
+        );
+
+        // `device.qr` is suppressed without `whatsapp:session`; `message` arrives without `payload.raw`.
+        h.devices
+            .hub()
+            .publish_event("a", "device.qr", make_env("a", "device.qr", false));
+        h.devices
+            .hub()
+            .publish_event("a", "message", make_env("a", "message", true));
+
+        let ev = next_json(&mut dev_ws).await;
+        assert_eq!(ev["code"], "WEBHOOK_EVENT");
+        assert_eq!(ev["message"], "message");
+        assert!(ev["result"]["payload"].get("raw").is_none());
+
+        // 4. Rotating the key disconnects the Device API socket.
+        let (status, _) = call(&h.app, authed(req("POST", "/devices/a/api-key/rotate", ""))).await;
+        assert_eq!(status, StatusCode::OK);
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(5), dev_ws.next())
+            .await
+            .expect("disconnect on rotate");
+        assert!(matches!(closed, None | Some(Ok(Message::Close(_)))));
     }
 
     #[tokio::test]
@@ -3213,4 +3402,382 @@ async fn blast_device_header_keeps_a_raw_plus() {
     // Everywhere else a raw plus is a space.
     let (status, _) = call(&h.app, ask("/gowa/send/schedules")).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+fn bearer(mut req: Request<Body>, key: &str) -> Request<Body> {
+    req.headers_mut()
+        .insert("authorization", format!("Bearer {key}").parse().unwrap());
+    req
+}
+
+#[tokio::test]
+async fn device_api_key_lifecycle_scopes_and_statics() {
+    // 1. Missing APP_STATICS_REQUIRE_AUTH or APP_BASIC_AUTH -> 403 DEVICE_API_NOT_CONFIGURED.
+    let open = harness_with(cred(), "", &["a"]).await;
+    let (status, body) = call(
+        &open.app,
+        authed(req(
+            "POST",
+            "/devices/a/api-key",
+            r#"{"scopes":["whatsapp:read"]}"#,
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "DEVICE_API_NOT_CONFIGURED");
+
+    let h = harness_secure(cred(), &["a", "b"]).await;
+
+    // 2. Scope validation and conflicts.
+    for payload in [
+        r#"{"scopes":[]}"#,
+        r#"{"scopes":["whatsapp:unknown"]}"#,
+        r#"{"scopes":["whatsapp:read","whatsapp:read"]}"#,
+        "not json",
+    ] {
+        let (status, body) = call(&h.app, authed(req("POST", "/devices/a/api-key", payload))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+        assert_eq!(body["code"], "INVALID_DEVICE_API_SCOPES", "{payload}");
+    }
+    let (status, body) = call(
+        &h.app,
+        authed(req(
+            "POST",
+            "/devices/nope/api-key",
+            r#"{"scopes":["whatsapp:read"]}"#,
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["code"], "DEVICE_NOT_FOUND");
+    for (method, path) in [
+        ("POST", "/devices/a/api-key/rotate"),
+        ("DELETE", "/devices/a/api-key"),
+    ] {
+        let (status, body) = call(&h.app, authed(req(method, path, ""))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {path}");
+        assert_eq!(body["code"], "DEVICE_API_KEY_CONFLICT", "{method} {path}");
+    }
+
+    // 3. Issue a key with `whatsapp:read` on `a`.
+    let (status, issued) = call(
+        &h.app,
+        authed(req(
+            "POST",
+            "/devices/a/api-key",
+            r#"{"scopes":["whatsapp:read"]}"#,
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let key1 = issued["results"]["api_key"].as_str().unwrap().to_owned();
+    assert!(key1.starts_with("gowa_dev_"));
+    assert_eq!(issued["results"]["device_id"], "a");
+    assert_eq!(
+        issued["results"]["scopes"],
+        serde_json::json!(["whatsapp:read"])
+    );
+
+    // Duplicate generation is a 409 conflict.
+    let (status, body) = call(
+        &h.app,
+        authed(req(
+            "POST",
+            "/devices/a/api-key",
+            r#"{"scopes":["whatsapp:read"]}"#,
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_API_KEY_CONFLICT");
+
+    // 4. `GET /devices?include_api_key_scopes=true` exposes only scopes, never the key.
+    let (_, list_plain) = call(&h.app, authed(get("/devices"))).await;
+    assert!(
+        list_plain["results"]["data"][0]
+            .get("api_key_scopes")
+            .is_none()
+    );
+    let (_, list_scopes) = call(&h.app, authed(get("/devices?include_api_key_scopes=true"))).await;
+    assert_eq!(
+        list_scopes["results"]["data"][0]["api_key_scopes"],
+        serde_json::json!(["whatsapp:read"])
+    );
+    assert!(
+        list_scopes["results"]["data"][1]
+            .get("api_key_scopes")
+            .is_none()
+    );
+    assert!(!list_scopes.to_string().contains(&key1));
+
+    // 5. Scope & device isolation checks.
+    // Allowed with `whatsapp:read` on own device `a`.
+    let (status, _) = call(&h.app, bearer(get("/devices/a/status"), &key1)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&h.app, bearer(get("/chats"), &key1)).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Admin-only routes are denied to Device API keys.
+    for (method, path) in [
+        ("GET", "/app/info"),
+        ("GET", "/devices"),
+        ("DELETE", "/devices/a"),
+        ("POST", "/devices/a/api-key/rotate"),
+    ] {
+        let (status, body) = call(&h.app, bearer(req(method, path, ""), &key1)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        assert_eq!(body["code"], "ACCESS_DENIED", "{method} {path}");
+    }
+
+    // Missing scopes on own device `a` -> 403 ACCESS_DENIED.
+    for (method, path, payload) in [
+        ("POST", "/send/message", r#"{"phone":"1","message":"hi"}"#),
+        ("POST", "/send/interactive-reply", "{}"),
+        (
+            "POST",
+            "/user/my/privacy",
+            r#"{"setting":"last_seen","value":"none"}"#,
+        ),
+        ("POST", "/devices/a/logout", ""),
+        ("POST", "/chat/1@s.whatsapp.net/delete", ""),
+    ] {
+        let (status, body) = call(&h.app, bearer(req(method, path, payload), &key1)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        assert_eq!(body["code"], "ACCESS_DENIED", "{method} {path}");
+    }
+
+    // Cross-device access from `a`'s key to `b` -> 403 ACCESS_DENIED.
+    let (status, body) = call(&h.app, bearer(get("/devices/b/status"), &key1)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "ACCESS_DENIED");
+    let mut cross_chats = bearer(get("/chats"), &key1);
+    cross_chats
+        .headers_mut()
+        .insert("x-device-id", "b".parse().unwrap());
+    let (status, body) = call(&h.app, cross_chats).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "ACCESS_DENIED");
+
+    // Basic Auth loses access to protected slot `a`, keeps access to unprotected slot `b`.
+    let (status, body) = call(&h.app, authed(get("/devices/a/status"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "ACCESS_DENIED");
+    let mut admin_a_chats = authed(get("/chats"));
+    admin_a_chats
+        .headers_mut()
+        .insert("x-device-id", "a".parse().unwrap());
+    let (status, body) = call(&h.app, admin_a_chats).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "ACCESS_DENIED");
+    let (status, _) = call(&h.app, authed(get("/devices/b/status"))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 6. Signed `/statics` enforcement while any Device API key is active.
+    let (status, body) = call(&h.app, authed(get("/statics/qrcode/probe.png"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "ACCESS_DENIED");
+    let (status, body) = call(&h.app, bearer(get("/statics/qrcode/probe.png"), &key1)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "ACCESS_DENIED");
+
+    let dev_a = h.devices.get("a").await.unwrap();
+    let dev_b = h.devices.get("b").await.unwrap();
+    let sig_b_qr = ruwa_gateway::http::scopes::sign_static_path(
+        h.devices.static_secret(),
+        "/statics/qrcode/probe.png",
+        "b",
+        &dev_b.api_key_hash(),
+        "",
+    );
+    let url_b_qr = format!("/statics/qrcode/probe.png?device_id=b&sig={sig_b_qr}");
+    let (status, body) = raw(&h.app, authed(get(&url_b_qr))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "png");
+    let (status, body) = call(&h.app, bearer(get(&url_b_qr), &key1)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "ACCESS_DENIED");
+
+    // `a` signed media works with `whatsapp:read`, but QR requires `whatsapp:session`.
+    let sig_a_media = ruwa_gateway::http::scopes::sign_static_path(
+        h.devices.static_secret(),
+        "/statics/media/doc.txt",
+        "a",
+        &dev_a.api_key_hash(),
+        "",
+    );
+    let url_a_media = format!("/statics/media/doc.txt?device_id=a&sig={sig_a_media}");
+    let (status, body) = raw(&h.app, bearer(get(&url_a_media), &key1)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "hello");
+    let sig_a_qr_old = ruwa_gateway::http::scopes::sign_static_path(
+        h.devices.static_secret(),
+        "/statics/qrcode/probe.png",
+        "a",
+        &dev_a.api_key_hash(),
+        "",
+    );
+    let url_a_qr_old = format!("/statics/qrcode/probe.png?device_id=a&sig={sig_a_qr_old}");
+    let (status, body) = call(&h.app, bearer(get(&url_a_qr_old), &key1)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "ACCESS_DENIED");
+
+    // 7. Rotate: `{}` and `null` are 400; empty body keeps scopes; replacing scopes updates them.
+    for bad in ["{}", "null"] {
+        let (status, body) = call(
+            &h.app,
+            authed(req("POST", "/devices/a/api-key/rotate", bad)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(body["code"], "INVALID_DEVICE_API_SCOPES", "{bad}");
+    }
+    let (status, rotated) = call(
+        &h.app,
+        authed(req(
+            "POST",
+            "/devices/a/api-key/rotate",
+            r#"{"scopes":["whatsapp:read","whatsapp:session"]}"#,
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let key2 = rotated["results"]["api_key"].as_str().unwrap().to_owned();
+    assert_ne!(key1, key2);
+
+    // Old key is 401 immediately; old static signature is rejected even with the new key.
+    let (status, _) = raw(&h.app, bearer(get("/devices/a/status"), &key1)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = call(&h.app, bearer(get(&url_a_qr_old), &key2)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "ACCESS_DENIED");
+
+    // New signature works with `whatsapp:session`.
+    let sig_a_qr_new = ruwa_gateway::http::scopes::sign_static_path(
+        h.devices.static_secret(),
+        "/statics/qrcode/probe.png",
+        "a",
+        &dev_a.api_key_hash(),
+        "",
+    );
+    let url_a_qr_new = format!("/statics/qrcode/probe.png?device_id=a&sig={sig_a_qr_new}");
+    let (status, body) = raw(&h.app, bearer(get(&url_a_qr_new), &key2)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "png");
+
+    // Empty body on rotate preserves scopes.
+    let (status, kept) = call(&h.app, authed(req("POST", "/devices/a/api-key/rotate", ""))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        kept["results"]["scopes"],
+        serde_json::json!(["whatsapp:read", "whatsapp:session"])
+    );
+
+    // 8. Revoke restores Basic Auth and bare `/statics`.
+    let (status, _) = call(&h.app, authed(req("DELETE", "/devices/a/api-key", ""))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&h.app, authed(get("/devices/a/status"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = raw(&h.app, authed(get("/statics/qrcode/probe.png"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "png");
+}
+
+#[tokio::test]
+async fn v10_10_and_v10_11_user_and_send_contracts() {
+    let h = harness().await;
+
+    // `/app/info` advertises `ws_events` and `video_note`.
+    let (status, info) = call(&h.app, get("/app/info")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["results"]["ws_events"], true);
+    assert_eq!(info["results"]["video_note"], true);
+
+    // `POST /user/my/privacy` validates setting/value pairs before login.
+    for payload in [
+        r#"{}"#,
+        r#"{"setting":"unknown","value":"all"}"#,
+        r#"{"setting":"last_seen","value":"bogus"}"#,
+        r#"{"setting":"online","value":"contacts"}"#,
+    ] {
+        let (status, body) = call(&h.app, post_json("/user/my/privacy", payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+        assert_eq!(body["code"], "VALIDATION_ERROR", "{payload}");
+    }
+    let (status, body) = call(
+        &h.app,
+        post_json(
+            "/user/my/privacy",
+            r#"{"setting":"last_seen","value":"contacts"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+
+    // `GET /user/lid` requires `phone` then login.
+    let (status, body) = call(&h.app, get("/user/lid")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "VALIDATION_ERROR");
+    let (status, body) = call(&h.app, get("/user/lid?phone=628123456789")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+
+    // `POST /send/chat-presence` accepts `recording` and rejects unknown actions.
+    let (status, body) = call(
+        &h.app,
+        post_json(
+            "/send/chat-presence",
+            r#"{"phone":"628123456789","action":"recording"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+
+    // `POST /send/video` validates `as_note` restrictions before login.
+    for payload in [
+        r#"{"phone":"628123456789","video_url":"https://x.y/v.mp4","as_note":true,"caption":"hi"}"#,
+        r#"{"phone":"628123456789","video_url":"https://x.y/v.mp4","as_note":true,"view_once":true}"#,
+        r#"{"phone":"628123456789","video_url":"https://x.y/v.mp4","as_note":true,"gif_playback":true}"#,
+        r#"{"phone":"120363000@newsletter","video_url":"https://x.y/v.mp4","as_note":true}"#,
+        r#"{"phone":"status@broadcast","video_url":"https://x.y/v.mp4","as_note":true}"#,
+    ] {
+        let (status, body) = call(&h.app, post_json("/send/video", payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+        assert_eq!(body["code"], "VALIDATION_ERROR", "{payload}");
+    }
+    let (status, body) = call(
+        &h.app,
+        post_json(
+            "/send/video",
+            r#"{"phone":"628123456789","video_url":"https://x.y/v.mp4","as_note":true}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+
+    // `POST /send/interactive-reply` validates all 4 kinds and aliases before login.
+    for payload in [
+        r#"{}"#,
+        r#"{"phone":"628123456789","reply_message_id":"m1","kind":"invalid","title":"Sales"}"#,
+        r#"{"phone":"628123456789","reply_message_id":"m1","kind":"list","title":"Sales"}"#,
+        r#"{"phone":"628123456789","reply_message_id":"m1","kind":"native_flow","title":"Sales"}"#,
+        r#"{"phone":"628123456789","reply_message_id":"m1","kind":"native_flow","name":"single_select","title":"Sales"}"#,
+        r#"{"phone":"628123456789","reply_message_id":"m1","kind":"native_flow","name":"custom","params_json":"[]","title":"Sales"}"#,
+    ] {
+        let (status, body) = call(&h.app, post_json("/send/interactive-reply", payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
+        assert_eq!(body["code"], "VALIDATION_ERROR", "{payload}");
+    }
+    for payload in [
+        r#"{"phone":"628123456789","reply_message_id":"m1","kind":"list","selected_id":"2","title":"Sales","description":"Quotes"}"#,
+        r#"{"phone":"628123456789","reply_message_id":"m1","kind":"button","selected_id":"yes","title":"Yes"}"#,
+        r#"{"phone":"628123456789","reply_message_id":"m1","kind":"template_button","selected_id":"stop","title":"Stop","index":0}"#,
+        r#"{"phone":"628123456789","reply_message_id":"m1","kind":"native_flow","name":"single_select","selected_id":"row-1","title":"Sales"}"#,
+    ] {
+        let (status, body) = call(&h.app, post_json("/send/interactive-reply", payload)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{payload}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY", "{payload}");
+    }
 }

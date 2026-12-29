@@ -15,6 +15,7 @@ pub mod origin;
 pub mod pagination;
 pub mod response;
 pub mod routes;
+pub mod scopes;
 
 use std::sync::Arc;
 
@@ -90,13 +91,24 @@ pub fn router(state: AppState) -> Router {
             device_scope::resolve,
         ));
 
+    let statics = Router::new()
+        .nest_service("/statics", ServeDir::new(statics_dir.clone()))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            scopes::guard_statics,
+        ));
+
     let mut authed = Router::new()
         .route("/", get(dashboard))
         .merge(routes::app::unscoped())
         .merge(routes::devices::router())
-        .merge(scoped);
+        .merge(scoped)
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            scopes::enforce,
+        ));
     if state.settings.statics_require_auth {
-        authed = authed.nest_service("/statics", ServeDir::new(statics_dir.clone()));
+        authed = authed.merge(statics.clone());
     }
     // Basic auth first, then the browser origin guard (GOWA order).
     let authed = authed
@@ -108,7 +120,7 @@ pub fn router(state: AppState) -> Router {
 
     let mut api = Router::new();
     if !state.settings.statics_require_auth {
-        api = api.nest_service("/statics", ServeDir::new(statics_dir));
+        api = api.merge(statics);
     }
     let api = api
         .merge(authed)

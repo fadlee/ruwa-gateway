@@ -97,22 +97,26 @@ struct DeviceApiKeyRequest {
     scopes: Vec<String>,
 }
 
+fn invalid_scopes(message: impl Into<String>) -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "INVALID_DEVICE_API_SCOPES",
+        message,
+    )
+}
+
 fn validate_api_key_scopes(scopes: &[String]) -> ApiResult<Vec<String>> {
     if scopes.is_empty() {
-        return Err(ApiError::validation("scopes: cannot be empty."));
+        return Err(invalid_scopes("scopes: cannot be empty."));
     }
     let mut out = Vec::with_capacity(scopes.len());
     for raw in scopes {
         let s = raw.trim();
         if !ALLOWED_DEVICE_SCOPES.contains(&s) {
-            return Err(ApiError::validation(format!(
-                "scopes: unsupported scope '{s}'."
-            )));
+            return Err(invalid_scopes(format!("scopes: unsupported scope '{s}'.")));
         }
         if out.iter().any(|x: &String| x == s) {
-            return Err(ApiError::validation(format!(
-                "scopes: duplicate scope '{s}'."
-            )));
+            return Err(invalid_scopes(format!("scopes: duplicate scope '{s}'.")));
         }
         out.push(s.to_owned());
     }
@@ -136,8 +140,19 @@ fn require_admin(
     ) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "FORBIDDEN",
+            "ACCESS_DENIED",
             "administrator credentials required",
+        ));
+    }
+    Ok(())
+}
+
+fn require_device_api_configured(state: &AppState) -> ApiResult<()> {
+    if !state.settings.statics_require_auth || state.credentials.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "DEVICE_API_NOT_CONFIGURED",
+            "Device API keys require APP_BASIC_AUTH and APP_STATICS_REQUIRE_AUTH=true",
         ));
     }
     Ok(())
@@ -150,6 +165,7 @@ async fn generate_api_key(
     body: Result<Body<DeviceApiKeyRequest>, ApiError>,
 ) -> ApiResult<Response> {
     require_admin(principal)?;
+    require_device_api_configured(&state)?;
     let device = state
         .devices
         .find(&device_id)
@@ -158,11 +174,11 @@ async fn generate_api_key(
     if device.has_api_key() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "CONFLICT",
+            "DEVICE_API_KEY_CONFLICT",
             "device already has an active API key; rotate or revoke it first",
         ));
     }
-    let Body(req) = body.map_err(|_| bad_request("Invalid request body"))?;
+    let Body(req) = body.map_err(|_| invalid_scopes("Invalid request body"))?;
     let scopes = validate_api_key_scopes(&req.scopes)?;
     let key = new_device_api_key();
     let hash = crate::http::auth::hash_api_key(&key);
@@ -172,7 +188,7 @@ async fn generate_api_key(
         .map_err(ApiError::internal)?;
     state.devices.hub().disconnect_device(device.id());
     Ok(response::success(
-        "Device API key created",
+        "Device API key updated",
         serde_json::json!({
             "device_id": device.id(),
             "api_key": key,
@@ -188,6 +204,7 @@ async fn rotate_api_key(
     bytes: axum::body::Bytes,
 ) -> ApiResult<Response> {
     require_admin(principal)?;
+    require_device_api_configured(&state)?;
     let device = state
         .devices
         .find(&device_id)
@@ -196,7 +213,7 @@ async fn rotate_api_key(
     if !device.has_api_key() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
-            "CONFLICT",
+            "DEVICE_API_KEY_CONFLICT",
             "device has no active API key",
         ));
     }
@@ -204,7 +221,7 @@ async fn rotate_api_key(
         device.api_key_scopes()
     } else {
         let req: DeviceApiKeyRequest =
-            serde_json::from_slice(&bytes).map_err(|_| bad_request("Invalid request body"))?;
+            serde_json::from_slice(&bytes).map_err(|_| invalid_scopes("Invalid request body"))?;
         validate_api_key_scopes(&req.scopes)?
     };
     let key = new_device_api_key();
@@ -230,11 +247,19 @@ async fn revoke_api_key(
     principal: Option<axum::Extension<crate::http::auth::AuthPrincipal>>,
 ) -> ApiResult<Response> {
     require_admin(principal)?;
+    require_device_api_configured(&state)?;
     let device = state
         .devices
         .find(&device_id)
         .await
         .ok_or_else(|| ApiError::device_not_found(&device_id))?;
+    if !device.has_api_key() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "DEVICE_API_KEY_CONFLICT",
+            "device has no active API key",
+        ));
+    }
     device.clear_api_key().await.map_err(ApiError::internal)?;
     state.devices.hub().disconnect_device(device.id());
     Ok(response::success(
@@ -359,7 +384,7 @@ async fn login(
         "Login success",
         json!({
             "device_id": id,
-            "qr_link": qr_link(&origin, &state, &qr.image_path),
+            "qr_link": qr_link(&origin, &state, &device, &qr.image_path).await,
             "qr_duration": qr.duration,
         }),
     ))

@@ -143,6 +143,7 @@ pub struct DeviceManager {
     pacing: Option<Arc<pacing::SendPacing>>,
     events: mpsc::UnboundedSender<processor::Job>,
     hub: hub::Hub,
+    static_secret: [u8; 32],
 }
 
 /// GOWA `businessAccount`: a WhatsApp Business platform at pairing, or a
@@ -196,6 +197,9 @@ impl DeviceManager {
         let call_logs = crate::storage::call_log::CallLogStore::new(db.clone());
         let voip = crate::usecase::voip::VoipManager::new();
         let pacing = opts.pacing.clone().map(pacing::SendPacing::new);
+        let mut static_secret = [0u8; 32];
+        static_secret[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        static_secret[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
         let hub = hub::Hub::default();
         let webhook = webhook.with_hub(hub.clone());
         let manager = Arc::new(Self {
@@ -210,6 +214,7 @@ impl DeviceManager {
             observer: observer.clone(),
             events: tx,
             hub,
+            static_secret,
         });
         tokio::spawn(processor::run(
             rx,
@@ -327,6 +332,15 @@ impl DeviceManager {
             Some(d) => Some(d),
             None => self.get_by_jid(id_or_jid).await,
         }
+    }
+
+    pub fn static_secret(&self) -> &[u8; 32] {
+        &self.static_secret
+    }
+
+    pub async fn has_any_api_key(&self) -> bool {
+        let devices = self.devices.read().await;
+        devices.values().any(|d| d.has_api_key())
     }
 
     /// Find a device matching a SHA-256 hex digest of its active API key.

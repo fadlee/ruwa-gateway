@@ -212,8 +212,8 @@ pub fn rfc3339(unix_secs: i64) -> String {
 }
 
 /// RFC 3339 UTC with millisecond precision (used by `chat.archive`).
-pub fn rfc3339_millis(unix_secs: i64) -> String {
-    DateTime::<Utc>::from_timestamp(unix_secs, 0)
+pub fn rfc3339_millis(unix_millis: i64) -> String {
+    DateTime::<Utc>::from_timestamp_millis(unix_millis)
         .unwrap_or_default()
         .to_rfc3339_opts(SecondsFormat::Millis, true)
 }

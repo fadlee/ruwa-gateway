@@ -204,7 +204,7 @@ pub async fn chat_archive_envelope<R: Resolver>(
     archived: bool,
     from_full_sync: bool,
     device_id: &str,
-    ts: i64,
+    ts_millis: i64,
 ) -> Map<String, Value> {
     let mut p = Map::new();
     let chat = chat.to_non_ad();
@@ -223,7 +223,7 @@ pub async fn chat_archive_envelope<R: Resolver>(
     if !device_id.is_empty() {
         env.insert("device_id".into(), device_id.into());
     }
-    env.insert("timestamp".into(), rfc3339_millis(ts).into());
+    env.insert("timestamp".into(), rfc3339_millis(ts_millis).into());
     env.insert("payload".into(), Value::Object(p));
     env
 }

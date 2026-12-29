@@ -857,6 +857,8 @@ async fn call_offer_events() {
         call_id: "ABC123DEF456".into(),
         from: jid("628987654321@s.whatsapp.net"),
         auto_rejected: false,
+        is_call_ended: false,
+        terminate_reason: String::new(),
         platform: "android".into(),
         version: "2.24.1.5".into(),
         group: None,
@@ -884,6 +886,33 @@ async fn call_offer_events() {
     let bare = call_offer_envelope(&r, &view, device, ts).await;
     assert!(bare["payload"].get("remote_platform").is_none());
     assert!(bare["payload"].get("remote_version").is_none());
+    assert!(bare["payload"].get("is_call_ended").is_none());
+
+    view.is_call_ended = true;
+    view.terminate_reason = "timeout".into();
+    let ended = call_offer_envelope(&r, &view, device, ts).await;
+    assert_eq!(ended["payload"]["is_call_ended"], true);
+    assert_eq!(ended["payload"]["terminate_reason"], "timeout");
+}
+
+#[tokio::test]
+async fn group_invite_message_carries_caption_without_code() {
+    let mut invite = proto::message::GroupInviteMessage::default();
+    invite.group_jid = Some("120363000@g.us".into());
+    invite.invite_code = Some("SECRET_INVITE_CODE".into());
+    invite.caption = Some("Join our project group".into());
+    let msg = field(
+        |m, v| m.group_invite_message = MessageField::some(v),
+        invite,
+    );
+    let incoming = media_msg("INV1", "2026-12-29T00:00:00Z", msg);
+    let (_, payload) = message_payload(&FakeResolver::new(&[]), &incoming).await;
+    assert_eq!(payload["body"], "Join our project group");
+    assert!(
+        !Value::Object(payload)
+            .to_string()
+            .contains("SECRET_INVITE_CODE")
+    );
 }
 
 #[tokio::test]

@@ -259,6 +259,19 @@ pub(crate) async fn resolve_recipient(client: &Client, raw: &str) -> ApiResult<J
     Ok(parsed)
 }
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static EXACT_NUMBER: AtomicBool = AtomicBool::new(false);
+
+/// Configure `WHATSAPP_SEND_EXACT_NUMBER` (GOWA v10.11.0).
+pub fn set_exact_number(exact: bool) {
+    EXACT_NUMBER.store(exact, Ordering::Relaxed);
+}
+
+pub(crate) fn exact_number() -> bool {
+    EXACT_NUMBER.load(Ordering::Relaxed)
+}
+
 /// GOWA `resolveRecipient` for sends: [`resolve_recipient`], then, when
 /// `lookup` is set, the number WhatsApp actually delivers to
 /// ([`registered_recipient`]). WAHA mode sends without the lookup.
@@ -271,7 +284,11 @@ pub(crate) async fn send_recipient(client: &Client, raw: &str, lookup: bool) -> 
         .await
         .map_err(|e| match e {
             Lookup::NotOnWhatsApp(user) => ApiError::invalid_jid(not_on_whatsapp(&user)),
-            Lookup::Failed(message) => ApiError::internal(message),
+            Lookup::Failed(message) => ApiError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "RECIPIENT_LOOKUP_FAILED",
+                message,
+            ),
         })
 }
 
@@ -315,7 +332,7 @@ pub(crate) async fn registered_recipient(client: &Client, jid: &Jid) -> Result<J
         ))
     })?
     .map_err(|e| Lookup::Failed(format!("failed to check {} on WhatsApp: {e}", bare.user)))?;
-    results
+    let found = results
         .into_iter()
         .filter(|r| r.is_registered)
         .find_map(|r| {
@@ -324,7 +341,11 @@ pub(crate) async fn registered_recipient(client: &Client, jid: &Jid) -> Result<J
                 .or_else(|| jid::is_pn_user(&r.jid).then_some(r.jid))
         })
         .map(|found| found.to_non_ad())
-        .ok_or_else(|| Lookup::NotOnWhatsApp(bare.user.to_string()))
+        .ok_or_else(|| Lookup::NotOnWhatsApp(bare.user.to_string()))?;
+    if exact_number() && found.user != bare.user {
+        return Err(Lookup::NotOnWhatsApp(bare.user.to_string()));
+    }
+    Ok(found)
 }
 
 /// GOWA `ResolveOnWhatsapp` bounds each lookup at 10 s.

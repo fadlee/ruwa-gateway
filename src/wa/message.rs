@@ -19,9 +19,16 @@ pub fn text(msg: &wa::Message) -> Option<&str> {
     base.conversation.as_deref().filter(|t| !t.is_empty())
 }
 
-/// Caption of image/video/document messages.
+/// Caption of image/video/document/group-invite messages.
 pub fn caption(msg: &wa::Message) -> Option<&str> {
-    msg.get_caption().filter(|c| !c.is_empty())
+    msg.get_caption()
+        .or_else(|| {
+            unwrap(msg)
+                .group_invite_message
+                .as_option()
+                .and_then(|g| g.caption.as_deref())
+        })
+        .filter(|c| !c.is_empty())
 }
 
 /// Typed text, matched link or media caption.

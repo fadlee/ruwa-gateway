@@ -79,6 +79,11 @@ pub struct CreateRequest {
 pub struct ParticipantRequest {
     pub group_id: String,
     pub participants: Vec<String>,
+    /// Add only (`POST /group/participants`): send private invite on 403 add_request.
+    #[serde(deserialize_with = "lenient_bool")]
+    pub send_invite: bool,
+    /// Add only (requires `send_invite`): custom private invite message text.
+    pub invite_caption: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -159,10 +164,21 @@ impl RequestAction {
 }
 
 #[derive(Debug, Serialize)]
+pub struct ParticipantAddRequest {
+    pub invite_sent: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub invite_message_id: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub invite_error: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct ParticipantStatus {
     pub participant: String,
     pub status: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub add_request: Option<ParticipantAddRequest>,
 }
 
 #[derive(Debug, Serialize)]

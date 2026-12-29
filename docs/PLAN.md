@@ -134,6 +134,23 @@ Acuan: release notes `v10.3.0`–`v10.8.0` + diff `docs/upstream/` `v10.2.0` →
 - [x] Channel: `GET /newsletter/directory|message-updates`, webhook `newsletter.joined|left|mute` — diuji akun nyata 2026-12-25
 - Di luar scope: `/call/video` (butuh worker bertanda tangan GOWA), Postgres (`DB_URI`, `CHAT_STORAGE_URI`), media S3 (`MEDIA_STORAGE`, `S3_*`), Chatwoot
 
+## GOWA v10.11.0
+
+Acuan: release notes `v10.9.0`–`v10.11.0` + diff `docs/upstream/` `v10.8.0` → `v10.11.0` (`ab9753d3`).
+
+- [x] Snapshot `docs/upstream/` diperbarui ke `v10.11.0` (`ab9753d3`)
+- [x] Refactor kode error generik HTTP 400 (`BAD_REQUEST`, `INVALID_REQUEST`, `INVALID_GROUP_ID`) ke `VALIDATION_ERROR` (`v10.9.0`)
+- [x] `GET /ws?device_id=...&events=...`: streaming frame `WEBHOOK_EVENT` per device, `events=*`, strip `payload.raw` & gating `whatsapp:session` untuk Device API key, flag `/app/info` `ws_events: true` (`v10.9.0`–`v10.10.0`)
+- [x] `device.qr` (hanya dikirim bila didaftarkan eksplisit) + `sequence` monotonik pada `device.qr` & `device.paired` (`v10.10.0`)
+- [x] Device API keys: migrasi `000013_device_api_keys`, `POST|DELETE /devices/{device_id}/api-key`, `POST /devices/{device_id}/api-key/rotate`, `GET /devices?include_api_key_scopes=true`, Bearer & `Sec-WebSocket-Protocol: gowa.device, <key>`, enforcement penuh `x-device-scopes` + signed `/statics` (`device_id` + HMAC `sig`) (`v10.10.0`)
+- [x] `POST /user/my/privacy` (+ 10 field pada `GET /user/my/privacy`), `GET /user/lid` (`503 RECIPIENT_LOOKUP_FAILED`), `as_note=true` pada `POST /send/video` (`ptv_message`, `video_note: true`), `action=recording` pada `POST /send/chat-presence`, `name` & `address` opsional pada `POST /send/location` (`v10.9.0`–`v10.10.0`)
+- [x] `POST /group/participants`: fallback private group invite (`send_invite`, `invite_caption`, `add_request`) + caption `Group Invite Message` di webhook `body` (`v10.9.0`)
+- [x] `GET /call/status?details=true` (`end_reason`, `end_code`) & `call.offer` (`is_call_ended`, `terminate_reason`) (`v10.10.0`)
+- [x] `POST /send/interactive-reply` (experimental: `list`, `buttons`/`button`, `template`/`template_button`, `native_flow`), `reply_kind` & `params` (maks 8192 byte) di webhook tombol bisnis (`v10.11.0`)
+- [x] Event `chat.archive` (app-state sync, timestamp milidetik UTC) + `WHATSAPP_SEND_PACING_PER_MINUTE` (rolling 60 dtk) + `WHATSAPP_SEND_EXACT_NUMBER` + `503 RECIPIENT_LOOKUP_FAILED` (`v10.11.0`)
+- [x] Golden test (`chat.archive`, `device.qr`, `call.offer` ended, `group_invite_message`, native-flow `params`) & contract test HTTP/WebSocket lengkap
+- Di luar scope: Chatwoot per-device `sign_msg`/`sign_delimiter`, MCP OAuth, Passkey, `/call/video`, CLI installer/doctor
+
 ## Mode WAHA (`ruwa waha`)
 
 Kontrak: `docs/upstream/waha/` (WAHA `2026.11.1`). Satu mode per proses; storage sama dengan `rest`.

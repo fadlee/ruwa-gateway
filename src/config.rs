@@ -283,6 +283,23 @@ pub struct Config {
     )]
     pub send_pacing_enabled: bool,
 
+    /// Sends allowed in any rolling 60-second window per account; 0 = disabled.
+    #[arg(
+        long = "send-pacing-per-minute",
+        env = "WHATSAPP_SEND_PACING_PER_MINUTE",
+        default_value_t = 0
+    )]
+    pub send_pacing_per_minute: usize,
+
+    /// Use only the exact phone number supplied in sends, mentions, and group participants.
+    #[arg(
+        long = "send-exact-number",
+        env = "WHATSAPP_SEND_EXACT_NUMBER",
+        default_value_t = false,
+        action = clap::ArgAction::Set, num_args = 0..=1, default_missing_value = "true"
+    )]
+    pub send_exact_number: bool,
+
     /// Sends per UTC day since pairing, the last entry repeating (e.g.
     /// `20,40,80,160`). Required when pacing is enabled.
     #[arg(
@@ -513,7 +530,11 @@ impl Config {
         if daily.is_empty() {
             return Err(ConfigError::MissingSendPacingLimits);
         }
-        Ok(Some(crate::device::pacing::Limits { daily, new_chats }))
+        Ok(Some(crate::device::pacing::Limits {
+            daily,
+            new_chats,
+            per_minute: self.send_pacing_per_minute,
+        }))
     }
 
     /// `WHATSAPP_FULL_HISTORY_*` as device options (`None` when disabled).
@@ -830,6 +851,14 @@ mod tests {
             .map_err(|e| e.to_string())
         };
         assert_eq!(cfg(&[]).send_pacing(), Ok(None));
+        let with_min = cfg(&[
+            "--send-pacing-enabled=true",
+            "--send-pacing-daily-limits=300",
+            "--send-pacing-per-minute=15",
+            "--send-exact-number=true",
+        ]);
+        assert!(with_min.send_exact_number);
+        assert_eq!(with_min.send_pacing().unwrap().unwrap().per_minute, 15);
         assert_eq!(
             pacing("true", "20, 40,80", "5,10"),
             Ok(Some((vec![20, 40, 80], vec![5, 10])))

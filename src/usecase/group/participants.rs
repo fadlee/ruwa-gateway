@@ -3,16 +3,21 @@
 use std::collections::HashMap;
 
 use super::{
-    Action, GroupParticipant, JoinRequestItem, ParticipantRequest, ParticipantStatus,
-    ParticipantsResponse, RequestAction, contact_names, group_and_participants, group_jid,
-    group_required, participants_to_jids, phone_jid,
+    Action, GroupParticipant, JoinRequestItem, ParticipantAddRequest, ParticipantRequest,
+    ParticipantStatus, ParticipantsResponse, RequestAction, contact_names, group_and_participants,
+    group_jid, group_required, participants_to_jids, phone_jid,
 };
 use crate::{
     device::DeviceInstance,
     error::{ApiError, ApiResult},
-    usecase::{chat::format_go_time, send::must_login},
-    wa::Jid,
+    usecase::{
+        chat::format_go_time,
+        send::{deliver, must_login},
+    },
+    wa::{Jid, proto, sdk},
 };
+
+const DEFAULT_INVITE_CAPTION: &str = "You have been invited to join this WhatsApp group.";
 
 pub async fn manage_participants(
     device: &DeviceInstance,
@@ -20,37 +25,113 @@ pub async fn manage_participants(
     action: Action,
 ) -> ApiResult<Vec<ParticipantStatus>> {
     group_and_participants(&req.group_id, &req.participants)?;
+    let caption_set = !req.invite_caption.trim().is_empty();
+    if action != Action::Add && (req.send_invite || caption_set) {
+        return Err(ApiError::validation(
+            "send_invite and invite_caption are only supported when adding participants",
+        ));
+    }
+    if caption_set && !req.send_invite {
+        return Err(ApiError::validation(
+            "invite_caption requires send_invite=true",
+        ));
+    }
     let client = must_login(device)?;
     let group = group_jid(&client, &req.group_id).await?;
     let participants = participants_to_jids(&client, &req.participants).await?;
     let groups = client.groups();
     let changed = match action {
-        Action::Add => groups.add_participants(group, &participants).await,
-        Action::Remove => groups.remove_participants(group, &participants).await,
-        Action::Promote => groups.promote_participants(group, &participants).await,
-        Action::Demote => groups.demote_participants(group, &participants).await,
+        Action::Add => groups.add_participants(group.clone(), &participants).await,
+        Action::Remove => {
+            groups
+                .remove_participants(group.clone(), &participants)
+                .await
+        }
+        Action::Promote => {
+            groups
+                .promote_participants(group.clone(), &participants)
+                .await
+        }
+        Action::Demote => {
+            groups
+                .demote_participants(group.clone(), &participants)
+                .await
+        }
     }
     .map_err(ApiError::internal)?;
-    Ok(changed
-        .into_iter()
-        .map(|p| {
-            let (status, message) = match (&p.error, &p.add_request) {
-                // GOWA: a 403 that carries an invite token means "could not add".
-                (Some(code), Some(_)) if code == "403" => {
-                    ("error", "Failed to add participant".to_owned())
-                }
-                // GOWA reports every other outcome as success; a server error
-                // code is surfaced instead of hidden.
-                (Some(code), _) => ("error", format!("Action failed (code {code})")),
-                (None, _) => ("success", "Action success".to_owned()),
-            };
-            ParticipantStatus {
-                participant: p.jid.to_string(),
-                status: status.into(),
-                message,
+
+    let needs_invite = action == Action::Add
+        && req.send_invite
+        && changed
+            .iter()
+            .any(|p| p.error.as_deref() == Some("403") && p.add_request.is_some());
+    let group_name = if needs_invite {
+        client
+            .groups()
+            .fetch_metadata(&group)
+            .await
+            .ok()
+            .and_then(|m| m.subject)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let invite_caption = if caption_set {
+        req.invite_caption.trim()
+    } else {
+        DEFAULT_INVITE_CAPTION
+    };
+
+    let mut out = Vec::with_capacity(changed.len());
+    for p in changed {
+        let (status, message) = match (&p.error, &p.add_request) {
+            // GOWA: a 403 that carries an invite token means "could not add".
+            (Some(code), Some(_)) if code == "403" => {
+                ("error", "Failed to add participant".to_owned())
             }
-        })
-        .collect())
+            // GOWA reports every other outcome as success; a server error
+            // code is surfaced instead of hidden.
+            (Some(code), _) => ("error", format!("Action failed (code {code})")),
+            (None, _) => ("success", "Action success".to_owned()),
+        };
+        let add_request = if action == Action::Add
+            && req.send_invite
+            && p.error.as_deref() == Some("403")
+            && let Some(ar) = &p.add_request
+        {
+            let mut invite = proto::message::GroupInviteMessage::default();
+            invite.group_jid = Some(group.to_string());
+            invite.invite_code = Some(ar.code.clone());
+            invite.invite_expiration = Some(ar.expiration as i64);
+            if !group_name.is_empty() {
+                invite.group_name = Some(group_name.clone());
+            }
+            invite.caption = Some(invite_caption.to_owned());
+            let mut msg = proto::Message::default();
+            msg.group_invite_message = sdk::protobuf::MessageField::some(invite);
+            match deliver(device, &client, &p.jid, msg, invite_caption).await {
+                Ok(id) => Some(ParticipantAddRequest {
+                    invite_sent: true,
+                    invite_message_id: id,
+                    invite_error: String::new(),
+                }),
+                Err(err) => Some(ParticipantAddRequest {
+                    invite_sent: false,
+                    invite_message_id: String::new(),
+                    invite_error: err.message,
+                }),
+            }
+        } else {
+            None
+        };
+        out.push(ParticipantStatus {
+            participant: p.jid.to_string(),
+            status: status.into(),
+            message,
+            add_request,
+        });
+    }
+    Ok(out)
 }
 
 pub(super) fn participant_view(
@@ -196,11 +277,13 @@ pub async fn manage_join_requests(
                 participant: p.jid.to_string(),
                 status: "error".into(),
                 message: format!("Action {verb} failed (code {code})"),
+                add_request: None,
             },
             None => ParticipantStatus {
                 participant: p.jid.to_string(),
                 status: "success".into(),
                 message: format!("Action {verb} success"),
+                add_request: None,
             },
         })
         .collect())

@@ -2641,10 +2641,18 @@ async fn v10_voip_routes_gated_by_config_and_status() {
     assert_eq!(body["results"]["voip"]["state"], "available");
     assert_eq!(body["results"]["voice_calls"], true);
 
-    // /call/status returns idle.
+    // /call/status returns idle (with or without details=true; invalid details is 400).
     let (status, body) = call(&app, authed(get("/call/status"))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["results"]["state"], "idle");
+    assert!(body["results"].get("details").is_none());
+    let (status, body) = call(&app, authed(get("/call/status?details=true"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["results"]["state"], "idle");
+    assert!(body["results"].get("details").is_none());
+    let (status, body) = call(&app, authed(get("/call/status?details=maybe"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "VALIDATION_ERROR");
 
     // /call/audio without WebSocket upgrade returns 426.
     assert_eq!(
@@ -3780,4 +3788,48 @@ async fn v10_10_and_v10_11_user_and_send_contracts() {
         assert_eq!(status, StatusCode::CONFLICT, "{payload}");
         assert_eq!(body["code"], "DEVICE_NOT_READY", "{payload}");
     }
+
+    // `POST /send/location` accepts optional `name` and `address`.
+    let (status, body) = call(
+        &h.app,
+        post_json(
+            "/send/location",
+            r#"{"phone":"628123456789","latitude":"-7.797068","longitude":"110.370529","name":"Tugu Yogyakarta","address":"Jl. Jend. Sudirman"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
+
+    // `POST /group/participants` validates `send_invite` and `invite_caption` rules.
+    let (status, body) = call(
+        &h.app,
+        post_json(
+            "/group/participants",
+            r#"{"group_id":"120363000@g.us","participants":["628123456789"],"invite_caption":"Join us"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "VALIDATION_ERROR");
+    let (status, body) = call(
+        &h.app,
+        post_json(
+            "/group/participants/remove",
+            r#"{"group_id":"120363000@g.us","participants":["628123456789"],"send_invite":true}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["code"], "VALIDATION_ERROR");
+    let (status, body) = call(
+        &h.app,
+        post_json(
+            "/group/participants",
+            r#"{"group_id":"120363000@g.us","participants":["628123456789"],"send_invite":true,"invite_caption":"Join us"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "DEVICE_NOT_READY");
 }

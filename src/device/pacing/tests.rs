@@ -52,6 +52,7 @@ impl Rig {
             pacing: Arc::new(SendPacing::new(Limits {
                 daily: vec![],
                 new_chats: vec![],
+                per_minute: 0,
             })),
             chats: ChatStore::new(Db::open(":memory:").unwrap()),
             aliases: FakeAliases {
@@ -71,6 +72,7 @@ impl Rig {
             Limits {
                 daily: daily.into(),
                 new_chats: new_chats.into(),
+                per_minute: 0,
             },
             move || clock.load(Ordering::SeqCst),
         ));
@@ -390,4 +392,36 @@ async fn an_ack_across_midnight_is_charged_to_the_new_day() {
         }
         Rig::paced(rig.send(&known).await, DAY_SECS, DAILY);
     }
+}
+
+#[tokio::test]
+async fn per_minute_cap_rolls_over_sixty_seconds() {
+    let mut rig = Rig::new(&[100], &[]);
+    let clock = rig.now.clone();
+    rig.pacing = Arc::new(SendPacing::with_clock(
+        Limits {
+            daily: vec![100],
+            new_chats: vec![],
+            per_minute: 2,
+        },
+        move || clock.load(Ordering::SeqCst),
+    ));
+    let to = contact(1);
+
+    // Unsent releases its per-minute slot immediately.
+    let h0 = rig.reserve(&to, None).await.unwrap();
+    h0.finish(Outcome::Unsent);
+
+    // Two completed sends fill the 60-second window.
+    rig.send(&to).await.unwrap();
+    rig.set(rig.secs() + 10);
+    rig.send(&to).await.unwrap();
+
+    // Third send within 60s is refused with 50s remaining until the first rolls off.
+    Rig::paced(rig.send(&to).await, 50, "per-minute");
+
+    // After the first send is > 60s old, one slot reopens.
+    rig.set(rig.secs() + 50);
+    rig.send(&to).await.unwrap();
+    Rig::paced(rig.send(&to).await, 10, "per-minute");
 }

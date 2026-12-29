@@ -62,6 +62,14 @@ pub struct MediaRequest {
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
+pub struct CallStatusDetails {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub end_reason: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub end_code: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct CallStatus {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub call_id: String,
@@ -82,6 +90,8 @@ pub struct CallStatus {
     pub state: String,
     pub received_frames: u64,
     pub audio_detected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<CallStatusDetails>,
 }
 
 /// Live audio stream handed to the `/call/audio` WebSocket task.
@@ -142,6 +152,7 @@ impl ActiveCall {
             state: self.phase_str().to_owned(),
             received_frames: self.received_frames.load(Ordering::Relaxed),
             audio_detected: self.audio_detected.load(Ordering::Relaxed),
+            details: None,
         }
     }
 }
@@ -150,6 +161,7 @@ impl ActiveCall {
 struct DeviceVoipState {
     pending_offers: Vec<IncomingCall>,
     active: Option<Arc<Mutex<ActiveCall>>>,
+    last_ended: Option<(CallStatus, CallStatusDetails)>,
     recordings: HashMap<String, CompletedRecording>,
 }
 
@@ -185,6 +197,7 @@ impl VoipManager {
             };
             state.pending_offers.clear();
             state.recordings.clear();
+            state.last_ended = None;
             state.active.take()
         };
         if let Some(call) = active {
@@ -420,8 +433,40 @@ impl VoipManager {
         let status = active.status(audio_token, media_token);
         let mut map = self.devices.lock().expect("voip lock");
         let state = map.entry(device_id.to_owned()).or_default();
+        state.last_ended = None;
         state.active = Some(Arc::new(Mutex::new(active)));
         status
+    }
+
+    /// Record remote end reason/code when a call is rejected or terminated by peer/server.
+    pub fn note_remote_end(
+        &self,
+        device_id: &str,
+        call_id: &str,
+        end_reason: &str,
+        end_code: Option<&str>,
+    ) {
+        let mut map = self.devices.lock().expect("voip lock");
+        let Some(state) = map.get_mut(device_id) else {
+            return;
+        };
+        let Some(call) = state.active.as_ref() else {
+            return;
+        };
+        let guard = call.lock().expect("call lock");
+        if guard.call_id != call_id {
+            return;
+        }
+        let mut st = guard.status(None, None);
+        st.state = "ended".into();
+        let details = CallStatusDetails {
+            end_reason: end_reason.to_owned(),
+            end_code: end_code.unwrap_or_default().to_owned(),
+        };
+        let _ = guard.done_tx.send(true);
+        drop(guard);
+        state.active = None;
+        state.last_ended = Some((st, details));
     }
 
     pub async fn hangup_call(
@@ -485,17 +530,26 @@ impl VoipManager {
             let _ = tx.send(());
         }
         let _ = done_tx.send(true);
-        if let Some((cid, tok, wav)) = maybe_rec {
+        {
             let mut map = self.devices.lock().expect("voip lock");
             let state = map.entry(device.id().to_owned()).or_default();
-            state.recordings.insert(
-                cid,
-                CompletedRecording {
-                    completed_at: Instant::now(),
-                    media_token: tok,
-                    wav,
+            state.last_ended = Some((
+                status.clone(),
+                CallStatusDetails {
+                    end_reason: "local_hangup".into(),
+                    end_code: String::new(),
                 },
-            );
+            ));
+            if let Some((cid, tok, wav)) = maybe_rec {
+                state.recordings.insert(
+                    cid,
+                    CompletedRecording {
+                        completed_at: Instant::now(),
+                        media_token: tok,
+                        wav,
+                    },
+                );
+            }
         }
 
         if let Some(handle) = handle {
@@ -504,7 +558,7 @@ impl VoipManager {
         Ok(status)
     }
 
-    pub fn call_status(&self, device: &DeviceInstance) -> CallStatus {
+    pub fn call_status(&self, device: &DeviceInstance, include_details: bool) -> CallStatus {
         let mut map = self.devices.lock().expect("voip lock");
         let Some(state) = map.get_mut(device.id()) else {
             return CallStatus {
@@ -514,14 +568,28 @@ impl VoipManager {
         };
         if let Some(ref call) = state.active {
             let guard = call.lock().expect("call lock");
-            let st = guard.status(None, None);
+            let mut st = guard.status(None, None);
             if st.state == "ended" {
                 drop(guard);
                 state.active = None;
-                return CallStatus {
-                    state: "idle".into(),
-                    ..Default::default()
+                let details = CallStatusDetails {
+                    end_reason: "unknown".into(),
+                    end_code: String::new(),
                 };
+                state.last_ended = Some((st.clone(), details.clone()));
+                if include_details {
+                    st.details = Some(details);
+                }
+                return st;
+            }
+            if include_details {
+                st.details = Some(CallStatusDetails::default());
+            }
+            return st;
+        }
+        if let Some((mut st, details)) = state.last_ended.clone() {
+            if include_details {
+                st.details = Some(details);
             }
             return st;
         }

@@ -87,6 +87,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
         None => None,
     };
 
+    crate::usecase::send::set_exact_number(cfg.send_exact_number);
     let webhook = Dispatcher::new(WebhookConfig {
         urls: non_empty(&cfg.webhook),
         secret: cfg.webhook_secret.clone(),

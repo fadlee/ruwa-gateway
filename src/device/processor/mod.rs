@@ -827,7 +827,7 @@ async fn incoming_call(
             ..
         } => {
             let mut auto_rejected = false;
-            if media.auto_reject_call {
+            if media.auto_reject_call && !call.call_ended {
                 let voip_sdk = client.voip();
                 let reject = voip_sdk.reject_call(call_id, &call.from, call_creator);
                 match tokio::time::timeout(std::time::Duration::from_secs(10), reject).await {
@@ -868,6 +868,8 @@ async fn incoming_call(
                 call_id: call_id.clone(),
                 from: call_creator.clone(),
                 auto_rejected,
+                is_call_ended: call.call_ended,
+                terminate_reason: call.terminate_reason.clone().unwrap_or_default(),
                 platform: call.platform.clone().unwrap_or_default(),
                 version: call.version.clone().unwrap_or_default(),
                 group: group_jid.clone(),
@@ -900,6 +902,7 @@ async fn incoming_call(
             reason,
             ..
         } => {
+            voip.note_remote_end(device.id(), call_id, "declined", reason.as_deref());
             let view = events::CallStateView {
                 call_id: call_id.clone(),
                 from: call_creator.clone(),
@@ -919,6 +922,12 @@ async fn incoming_call(
             reason,
             ..
         } => {
+            let end_reason = match reason.as_deref() {
+                Some("timeout") => "no_answer",
+                Some("reject" | "busy") => "declined",
+                _ => "peer_ended",
+            };
+            voip.note_remote_end(device.id(), call_id, end_reason, reason.as_deref());
             let view = events::CallStateView {
                 call_id: call_id.clone(),
                 from: call_creator.clone(),

@@ -264,6 +264,8 @@ pub struct CallOfferView {
     pub call_id: String,
     pub from: Jid,
     pub auto_rejected: bool,
+    pub is_call_ended: bool,
+    pub terminate_reason: String,
     pub platform: String,
     pub version: String,
     pub group: Option<Jid>,
@@ -289,6 +291,12 @@ pub async fn call_offer_envelope<R: Resolver>(
         r.display_name(&c.from, false, "").await.into(),
     );
     p.insert("auto_rejected".into(), c.auto_rejected.into());
+    if c.is_call_ended {
+        p.insert("is_call_ended".into(), true.into());
+        if !c.terminate_reason.is_empty() {
+            p.insert("terminate_reason".into(), c.terminate_reason.clone().into());
+        }
+    }
     if !c.platform.is_empty() {
         p.insert("remote_platform".into(), c.platform.clone().into());
     }

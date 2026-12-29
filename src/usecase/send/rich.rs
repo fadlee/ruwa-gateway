@@ -35,6 +35,8 @@ pub struct LocationRequest {
     pub is_forwarded: bool,
     pub latitude: String,
     pub longitude: String,
+    pub name: String,
+    pub address: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
@@ -142,6 +144,14 @@ pub async fn send_location(
     let mut location = proto::message::LocationMessage::default();
     location.degrees_latitude = Some(lat);
     location.degrees_longitude = Some(lng);
+    let name = req.name.trim();
+    if !name.is_empty() {
+        location.name = Some(name.to_owned());
+    }
+    let address = req.address.trim();
+    if !address.is_empty() {
+        location.address = Some(address.to_owned());
+    }
     let ci = base_context(req.is_forwarded, req.duration);
     if ci != proto::ContextInfo::default() {
         location.context_info = sdk::protobuf::MessageField::some(ci);
@@ -149,7 +159,11 @@ pub async fn send_location(
     let mut message = proto::Message::default();
     message.location_message = sdk::protobuf::MessageField::some(location);
 
-    let label = format!("📍 {}, {}", req.latitude, req.longitude);
+    let label = if !name.is_empty() {
+        format!("📍 {name}")
+    } else {
+        format!("📍 {}, {}", req.latitude, req.longitude)
+    };
     let message_id = deliver(device, &client, &recipient, message, &label).await?;
     Ok(SendResponse {
         status: format!(

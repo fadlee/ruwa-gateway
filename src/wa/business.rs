@@ -21,6 +21,8 @@ use pm::template_message::{Format, HydratedFourRowTemplate, hydrated_four_row_te
 const SUMMARY_MAX_DEPTH: usize = 5;
 /// Cap on a rendered interactive summary, in bytes.
 const SUMMARY_MAX_BYTES: usize = 16 * 1024;
+/// Cap on native-flow `params` forwarded in button webhooks (GOWA v10.11.0).
+const MAX_BUTTON_PARAMS_BYTES: usize = 8192;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Button {
@@ -40,6 +42,9 @@ pub struct Button {
     /// `buttons`, `template`, or `native_flow` for `quick_reply` buttons (GOWA v10.11.0).
     #[serde(skip_serializing_if = "str::is_empty")]
     pub reply_kind: &'static str,
+    /// Raw JSON object params for other native-flow buttons (GOWA v10.11.0).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub params: Option<Value>,
     /// `single_select` options.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<Row>,
@@ -222,6 +227,13 @@ fn native_flow_button(name: &str, params: &str, fallback_id: &str) -> Button {
             }
             button.id = or_owned(p.id, fallback_id);
             button.rows = p.rows;
+            if !matches!(name, "quick_reply" | "single_select")
+                && params.len() <= MAX_BUTTON_PARAMS_BYTES
+                && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(params)
+                && !obj.is_empty()
+            {
+                button.params = Some(Value::Object(obj));
+            }
         }
     }
     button
@@ -1054,5 +1066,45 @@ mod tests {
         let button = flow_button("cta_url", r#"{"url":"https://acme.example"}"#);
         let got = interactive_summary(&interactive("", &full, vec![button; 1000]));
         assert_eq!(got, full);
+    }
+
+    #[test]
+    fn native_flow_other_button_forwards_bounded_object_params() {
+        let pay = native_flow_button(
+            "payment_info",
+            r#"{"display_text":"Pay","merchant":"Acme","pix":"123"}"#,
+            "",
+        );
+        assert_eq!(pay.kind, "payment_info");
+        assert_eq!(
+            pay.params,
+            Some(serde_json::json!({"display_text":"Pay","merchant":"Acme","pix":"123"}))
+        );
+        assert!(
+            native_flow_button("quick_reply", r#"{"display_text":"Yes","id":"1"}"#, "")
+                .params
+                .is_none()
+        );
+        assert!(
+            native_flow_button("single_select", r#"{"title":"Pick","sections":[]}"#, "")
+                .params
+                .is_none()
+        );
+        assert!(
+            native_flow_button("payment_info", "{}", "")
+                .params
+                .is_none()
+        );
+        assert!(
+            native_flow_button("payment_info", "[]", "")
+                .params
+                .is_none()
+        );
+        let huge = format!(r#"{{"k":"{}"}}"#, "x".repeat(MAX_BUTTON_PARAMS_BYTES));
+        assert!(
+            native_flow_button("payment_info", &huge, "")
+                .params
+                .is_none()
+        );
     }
 }

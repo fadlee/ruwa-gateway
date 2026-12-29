@@ -7,7 +7,7 @@
 //! stored rows are the count after a restart.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     future::Future,
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -23,6 +23,7 @@ pub const BREAKER_THRESHOLD: u32 = 5;
 pub const BREAKER_COOLDOWN_MS: i64 = 15 * 60 * 1000;
 const DAY_SECS: i64 = 86_400;
 const DAY_MS: i64 = DAY_SECS * 1000;
+const MINUTE_MS: i64 = 60_000;
 /// Scheduled sends wait this long after a failed allowance read.
 const READ_RETRY_SECS: u64 = 30;
 
@@ -34,6 +35,8 @@ pub struct Limits {
     pub daily: Vec<usize>,
     /// New direct conversations per UTC day; empty means no cap.
     pub new_chats: Vec<usize>,
+    /// Sends in any rolling 60-second window; 0 disables the minute cap.
+    pub per_minute: usize,
 }
 
 /// GOWA `SendPacingLimit`; `None` for an empty list.
@@ -152,6 +155,8 @@ impl Day {
 #[derive(Default)]
 struct State {
     day: Day,
+    /// Completion timestamps (unix ms) for the rolling 60-second cap.
+    recent: VecDeque<i64>,
     /// Changes when an in-flight conversation settles.
     settled: u64,
     /// Refusals in a row.
@@ -167,7 +172,20 @@ impl State {
         };
     }
 
-    fn limited(&self, now: i64, limit: usize, pinned: Option<&str>) -> Option<Refusal> {
+    fn prune_recent(&mut self, now: i64) {
+        let cutoff = now - MINUTE_MS;
+        while self.recent.front().is_some_and(|&ts| ts <= cutoff) {
+            self.recent.pop_front();
+        }
+    }
+
+    fn limited(
+        &mut self,
+        now: i64,
+        limit: usize,
+        per_minute: usize,
+        pinned: Option<&str>,
+    ) -> Option<Refusal> {
         if now < self.paused_until {
             return Some(Refusal::Limited {
                 reason: format!(
@@ -178,6 +196,21 @@ impl State {
         }
         if pinned.is_some_and(|id| self.day.seen.contains(id)) {
             return None;
+        }
+        if per_minute > 0 {
+            self.prune_recent(now);
+            if self.recent.len() + self.day.pending >= per_minute {
+                let retry_ms = if self.recent.len() >= per_minute {
+                    let oldest_blocking = self.recent[self.recent.len() - per_minute];
+                    (oldest_blocking + MINUTE_MS - now).max(1)
+                } else {
+                    1000
+                };
+                return Some(Refusal::Limited {
+                    reason: format!("the per-minute allowance of {per_minute} sends is used up"),
+                    retry_ms,
+                });
+            }
         }
         let charged = self.day.seen.len() + self.day.unknown;
         (charged + self.day.pending >= limit)
@@ -257,7 +290,8 @@ impl SendPacing {
                 }
                 let refresh = !state.day.loaded || state.day.revision != revision;
                 // Storage may still know the pinned id.
-                if let Some(refusal) = state.limited((self.clock)(), limit, pinned)
+                if let Some(refusal) =
+                    state.limited((self.clock)(), limit, self.limits.per_minute, pinned)
                     && (!refresh || pinned.is_none())
                 {
                     return Err(refusal);
@@ -287,7 +321,7 @@ impl SendPacing {
             {
                 continue;
             }
-            if let Some(refusal) = state.limited(now, limit, pinned) {
+            if let Some(refusal) = state.limited(now, limit, self.limits.per_minute, pinned) {
                 return Err(refusal);
             }
             if let Some((chat, cap)) = &start {
@@ -506,6 +540,10 @@ impl Hold {
             Outcome::Refused { id } => (Some(id), now.div_euclid(1000)),
             Outcome::Uncertain { id } => (id, now.div_euclid(1000)),
         };
+        if !self.replay {
+            state.prune_recent(now);
+            state.recent.push_back(now);
+        }
         // A linked-device echo or a retry with this id costs nothing more.
         match id {
             Some(id) => {

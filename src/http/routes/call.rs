@@ -20,7 +20,7 @@ use axum::{
 use serde::Deserialize;
 
 use crate::{
-    error::ApiResult,
+    error::{ApiError, ApiResult},
     http::{
         AppState,
         device_scope::Device,
@@ -131,9 +131,17 @@ async fn hangup_call(
 async fn call_status(
     State(state): State<AppState>,
     Extension(Device(device)): Extension<Device>,
-) -> Response {
-    let status = state.voip.call_status(&device);
-    no_store_json("Voice call status", status)
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Response> {
+    let include_details = match q.get("details").map(|s| s.trim()) {
+        None | Some("") | Some("false") => false,
+        Some("true") => true,
+        Some(_) => {
+            return Err(ApiError::validation("details: must be true or false."));
+        }
+    };
+    let status = state.voip.call_status(&device, include_details);
+    Ok(no_store_json("Voice call status", status))
 }
 
 async fn control_media(

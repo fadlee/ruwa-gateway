@@ -54,6 +54,7 @@ pub struct DeviceInstance {
     blasts: BlastStore,
     webhook: StdRwLock<DeviceWebhook>,
     proxy_url: StdRwLock<String>,
+    api_key: StdRwLock<(String, Vec<String>)>,
     /// Per-slot full history request (WAHA `config.noweb.store.fullSync`);
     /// `None` falls back to the manager option (`WHATSAPP_FULL_HISTORY_*`).
     full_history: StdRwLock<Option<super::FullHistory>>,
@@ -115,6 +116,10 @@ impl DeviceInstance {
             blasts,
             webhook: StdRwLock::new(record.webhook()),
             proxy_url: StdRwLock::new(record.proxy_url.clone()),
+            api_key: StdRwLock::new((
+                record.api_key_hash.clone(),
+                serde_json::from_str(&record.api_key_scopes).unwrap_or_default(),
+            )),
             full_history: StdRwLock::new(None),
             handle: Mutex::new(None),
             client: StdRwLock::new(None),
@@ -177,6 +182,32 @@ impl DeviceInstance {
 
     pub fn proxy_url(&self) -> String {
         self.proxy_url.read().expect("proxy lock").clone()
+    }
+
+    pub fn has_api_key(&self) -> bool {
+        !self.api_key.read().expect("api key lock").0.is_empty()
+    }
+
+    pub fn api_key_hash(&self) -> String {
+        self.api_key.read().expect("api key lock").0.clone()
+    }
+
+    pub fn api_key_scopes(&self) -> Vec<String> {
+        self.api_key.read().expect("api key lock").1.clone()
+    }
+
+    pub async fn set_api_key(&self, hash: &str, scopes: Vec<String>) -> anyhow::Result<()> {
+        self.registry
+            .set_api_key(&self.id, hash, &scopes, super::now())
+            .await?;
+        *self.api_key.write().expect("api key lock") = (hash.to_owned(), scopes);
+        Ok(())
+    }
+
+    pub async fn clear_api_key(&self) -> anyhow::Result<()> {
+        self.registry.clear_api_key(&self.id, super::now()).await?;
+        *self.api_key.write().expect("api key lock") = (String::new(), Vec::new());
+        Ok(())
     }
 
     pub async fn set_proxy(&self, proxy_url: &str) -> anyhow::Result<()> {

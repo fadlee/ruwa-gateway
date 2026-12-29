@@ -492,7 +492,7 @@ async fn devices_add_with_webhook_and_bad_body() {
 
     let (status, body) = call(&h.app, req("POST", "/devices", "{nope")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["code"], "BAD_REQUEST");
+    assert_eq!(body["code"], "VALIDATION_ERROR");
     assert_eq!(body["message"], "Invalid request body");
 }
 
@@ -1176,7 +1176,7 @@ async fn chat_actions_validate_then_need_login() {
         // Empty body or bad JSON → 400 BAD_REQUEST.
         let (status, body) = call(&h.app, post_json(&format!("/chat/{jid}/{path}"), "")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
-        assert_eq!(body["code"], "BAD_REQUEST");
+        assert_eq!(body["code"], "VALIDATION_ERROR");
         assert_eq!(body["message"], "Invalid request body");
         let (status, _) = call(&h.app, post_json(&format!("/chat/{jid}/{path}"), "{")).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1467,7 +1467,7 @@ async fn group_listing_endpoints_reject_empty_id_before_login() {
     ] {
         let (status, body) = call(&h.app, get(path)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
-        assert_eq!(body["code"], "INVALID_GROUP_ID");
+        assert_eq!(body["code"], "VALIDATION_ERROR");
         assert_eq!(body["message"], "Group ID cannot be empty");
         expect_login(&h, get(&format!("{path}?group_id=1203632782168851111"))).await;
     }
@@ -1859,7 +1859,7 @@ async fn newsletter_directory_contract() {
         let path = format!("/newsletter/directory?{query}");
         let (status, body) = call(&h.app, get(&path)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}");
-        assert_eq!(body["code"], "INVALID_REQUEST", "{path}");
+        assert_eq!(body["code"], "VALIDATION_ERROR", "{path}");
         assert_eq!(body["message"], "Invalid request query", "{path}");
     }
     for query in ["country_codes=ID", "search_text=news&categories=NEWS"] {
@@ -2606,7 +2606,7 @@ async fn chat_mute_checks_json_then_validates_then_needs_login() {
         .unwrap();
     let (status, body) = call(&h.app, form).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(body["code"], "BAD_REQUEST");
+    assert_eq!(body["code"], "VALIDATION_ERROR");
     assert_eq!(body["message"], "Content-Type must be application/json");
     for (payload, message) in [
         ("{not json", "Invalid request body"),
@@ -2617,7 +2617,7 @@ async fn chat_mute_checks_json_then_validates_then_needs_login() {
     ] {
         let (status, body) = call(&h.app, post_json(uri, payload)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{payload}");
-        assert_eq!(body["code"], "BAD_REQUEST");
+        assert_eq!(body["code"], "VALIDATION_ERROR");
         assert_eq!(body["message"], message);
     }
     for (payload, message) in [
@@ -2913,7 +2913,7 @@ async fn labels_validate_then_need_login() {
             "POST",
             "/labels",
             "{bad",
-            "BAD_REQUEST",
+            "VALIDATION_ERROR",
             "Invalid request body",
         ),
         (
@@ -2948,7 +2948,7 @@ async fn labels_validate_then_need_login() {
             "POST",
             "/chat/628123456789@s.whatsapp.net/label",
             "{bad",
-            "BAD_REQUEST",
+            "VALIDATION_ERROR",
             "Invalid request body",
         ),
         (

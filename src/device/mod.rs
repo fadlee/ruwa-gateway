@@ -196,6 +196,8 @@ impl DeviceManager {
         let call_logs = crate::storage::call_log::CallLogStore::new(db.clone());
         let voip = crate::usecase::voip::VoipManager::new();
         let pacing = opts.pacing.clone().map(pacing::SendPacing::new);
+        let hub = hub::Hub::default();
+        let webhook = webhook.with_hub(hub.clone());
         let manager = Arc::new(Self {
             opts,
             pacing: pacing.map(Arc::new),
@@ -207,7 +209,7 @@ impl DeviceManager {
             devices: RwLock::new(BTreeMap::new()),
             observer: observer.clone(),
             events: tx,
-            hub: hub::Hub::default(),
+            hub,
         });
         tokio::spawn(processor::run(
             rx,
@@ -325,6 +327,24 @@ impl DeviceManager {
             Some(d) => Some(d),
             None => self.get_by_jid(id_or_jid).await,
         }
+    }
+
+    /// Find a device matching a SHA-256 hex digest of its active API key.
+    pub async fn find_by_api_key_hash(&self, hash: &str) -> Option<Arc<DeviceInstance>> {
+        use subtle::ConstantTimeEq;
+        if hash.is_empty() {
+            return None;
+        }
+        let devices = self.devices.read().await;
+        devices
+            .values()
+            .find(|d| {
+                let stored = d.api_key_hash();
+                !stored.is_empty()
+                    && stored.len() == hash.len()
+                    && bool::from(stored.as_bytes().ct_eq(hash.as_bytes()))
+            })
+            .cloned()
     }
 
     /// GOWA `ResolveDevice`: explicit id (or account JID), else the only slot.

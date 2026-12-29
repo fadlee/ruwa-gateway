@@ -1,6 +1,6 @@
 //! `/chats` and `/chat/{chat_jid}/*` (GOWA `ui/rest/chat.go`).
 //!
-//! Unlike `/send/*`, a body that cannot be bound is a 400 `BAD_REQUEST`
+//! Unlike `/send/*`, a body that cannot be bound is a 400 `VALIDATION_ERROR`
 //! `Invalid request body` here, and query values that do not parse fall
 //! back to their defaults (Fiber `Query[T]`).
 
@@ -45,7 +45,7 @@ pub fn router() -> Router<AppState> {
 }
 
 fn bad_request(message: impl Into<String>) -> ApiError {
-    ApiError::new(StatusCode::BAD_REQUEST, "BAD_REQUEST", message)
+    ApiError::new(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", message)
 }
 
 /// Percent-decoded `chat_jid` (GOWA `chatJIDParam`).
@@ -206,7 +206,7 @@ async fn delete(
     let jid = path.map(|Path(jid)| jid).map_err(|_| {
         ApiError::new(
             StatusCode::BAD_REQUEST,
-            "INVALID_REQUEST",
+            "VALIDATION_ERROR",
             "Invalid chat_jid",
         )
     })?;

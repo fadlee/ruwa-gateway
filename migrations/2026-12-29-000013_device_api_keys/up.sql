@@ -1,0 +1,2 @@
+ALTER TABLE devices ADD COLUMN api_key_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE devices ADD COLUMN api_key_scopes TEXT NOT NULL DEFAULT '';

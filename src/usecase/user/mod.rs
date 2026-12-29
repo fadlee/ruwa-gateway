@@ -247,27 +247,216 @@ pub async fn info(device: &DeviceInstance, phone: &str) -> ApiResult<InfoRespons
     Ok(response)
 }
 
-/// `GET /user/my/privacy` (GOWA `MyPrivacySetting`). GOWA never fills
-/// `last_seen`, so it is always empty; a setting the server left out is empty too.
+/// `GET /user/my/privacy` (GOWA `MyPrivacySetting`).
 pub async fn my_privacy(device: &DeviceInstance) -> ApiResult<Value> {
     let client = must_login(device)?;
     let settings = client
         .fetch_privacy_settings()
         .await
         .map_err(ApiError::internal)?;
+    Ok(privacy_json(&settings))
+}
+
+fn privacy_json(settings: &crate::wa::sdk::privacy_settings::PrivacySettingsResponse) -> Value {
     let value = |category: PrivacyCategory| {
         settings
             .get_value(&category)
             .map(privacy_value)
             .unwrap_or_default()
     };
-    Ok(json!({
+    json!({
         "group_add": value(PrivacyCategory::GroupAdd),
-        "last_seen": "",
+        "last_seen": value(PrivacyCategory::Last),
         "status": value(PrivacyCategory::Status),
         "profile": value(PrivacyCategory::Profile),
         "read_receipts": value(PrivacyCategory::ReadReceipts),
-    }))
+        "online": value(PrivacyCategory::Online),
+        "call_add": value(PrivacyCategory::CallAdd),
+        "messages": value(PrivacyCategory::Messages),
+        "defense": value(PrivacyCategory::DefenseMode),
+        "stickers": value(PrivacyCategory::Other("stickers".into())),
+    })
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ChangePrivacyRequest {
+    pub setting: String,
+    pub value: String,
+}
+
+fn parse_privacy_category(setting: &str) -> Option<PrivacyCategory> {
+    Some(match setting {
+        "group_add" => PrivacyCategory::GroupAdd,
+        "last_seen" => PrivacyCategory::Last,
+        "status" => PrivacyCategory::Status,
+        "profile" => PrivacyCategory::Profile,
+        "read_receipts" => PrivacyCategory::ReadReceipts,
+        "online" => PrivacyCategory::Online,
+        "call_add" => PrivacyCategory::CallAdd,
+        "messages" => PrivacyCategory::Messages,
+        "defense" => PrivacyCategory::DefenseMode,
+        "stickers" => PrivacyCategory::Other("stickers".into()),
+        _ => return None,
+    })
+}
+
+fn parse_privacy_value(value: &str) -> Option<PrivacyValue> {
+    Some(match value {
+        "all" => PrivacyValue::All,
+        "contacts" => PrivacyValue::Contacts,
+        "contact_blacklist" => PrivacyValue::ContactBlacklist,
+        "contact_allowlist" => PrivacyValue::Other("contact_allowlist".into()),
+        "match_last_seen" => PrivacyValue::MatchLastSeen,
+        "known" => PrivacyValue::Known,
+        "none" => PrivacyValue::None,
+        "on_standard" => PrivacyValue::OnStandard,
+        "off" => PrivacyValue::Off,
+        _ => return None,
+    })
+}
+
+fn is_allowed_privacy_pair(setting: &str, value: &str) -> bool {
+    match setting {
+        "group_add" | "last_seen" | "status" | "profile" => {
+            matches!(value, "all" | "contacts" | "contact_blacklist" | "none")
+        }
+        "read_receipts" => matches!(value, "all" | "none"),
+        "online" => matches!(value, "all" | "match_last_seen"),
+        "call_add" => matches!(value, "all" | "known"),
+        "messages" => matches!(value, "all" | "contacts"),
+        "defense" => matches!(value, "on_standard" | "off"),
+        "stickers" => matches!(value, "contacts" | "contact_allowlist" | "none"),
+        _ => false,
+    }
+}
+
+/// `POST /user/my/privacy` (GOWA v10.10.0 `ChangePrivacySetting`).
+pub async fn change_privacy(
+    device: &DeviceInstance,
+    req: ChangePrivacyRequest,
+) -> ApiResult<Value> {
+    let setting = req.setting.trim();
+    let value = req.value.trim();
+    let mut errors = std::collections::BTreeMap::new();
+    if setting.is_empty() {
+        errors.insert("setting", "cannot be blank".to_owned());
+    }
+    if value.is_empty() {
+        errors.insert("value", "cannot be blank".to_owned());
+    }
+    crate::usecase::chat::ozzo(errors)?;
+    let Some(cat) = parse_privacy_category(setting) else {
+        return Err(ApiError::validation(format!(
+            "setting: unsupported privacy setting '{setting}'."
+        )));
+    };
+    let Some(val) = parse_privacy_value(value) else {
+        return Err(ApiError::validation(format!(
+            "value: unsupported privacy value '{value}'."
+        )));
+    };
+    if !is_allowed_privacy_pair(setting, value) {
+        return Err(ApiError::validation(format!(
+            "value: '{value}' is not allowed for setting '{setting}'."
+        )));
+    }
+    let client = must_login(device)?;
+    client
+        .set_privacy_setting(cat, val)
+        .await
+        .map_err(ApiError::internal)?;
+    let settings = client
+        .fetch_privacy_settings()
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(privacy_json(&settings))
+}
+
+#[derive(Debug, Serialize)]
+pub struct LidResponse {
+    pub lid: String,
+    pub pn: String,
+}
+
+/// `GET /user/lid` (GOWA v10.10.0 `UserLID`).
+pub async fn user_lid(device: &DeviceInstance, phone: &str) -> ApiResult<LidResponse> {
+    let phone = jid::sanitize_phone(phone);
+    required(&[("phone", &phone)])?;
+    let client = must_login(device)?;
+    let parsed = jid::parse_jid(&phone).map_err(ApiError::invalid_jid)?;
+    if parsed.is_lid() {
+        let lid = parsed.to_non_ad();
+        let entry = client
+            .get_lid_pn_entry(&lid)
+            .await
+            .map_err(ApiError::internal)?;
+        let Some(entry) = entry else {
+            return Err(ApiError::new(
+                axum::http::StatusCode::NOT_FOUND,
+                "NOT_FOUND",
+                "LID mapping not found",
+            ));
+        };
+        return Ok(LidResponse {
+            lid: lid.to_string(),
+            pn: Jid::pn(&*entry.phone_number).to_string(),
+        });
+    }
+    if !jid::is_pn_user(&parsed) {
+        return Err(ApiError::invalid_jid(format!(
+            "phone {phone} is not a valid user JID"
+        )));
+    }
+    let pn = parsed.to_non_ad();
+    if let Ok(Some(entry)) = client.get_lid_pn_entry(&pn).await {
+        return Ok(LidResponse {
+            lid: Jid::lid(&*entry.lid).to_string(),
+            pn: Jid::pn(&*entry.phone_number).to_string(),
+        });
+    }
+    let bare = Jid::pn(pn.user.trim_start_matches('+'));
+    let results = client
+        .contacts()
+        .is_on_whatsapp(std::slice::from_ref(&bare))
+        .await
+        .map_err(|e| {
+            ApiError::new(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "RECIPIENT_LOOKUP_FAILED",
+                format!("failed to look up {phone} on WhatsApp: {e}"),
+            )
+        })?;
+    let Some(reg) = results.into_iter().find(|r| r.is_registered) else {
+        return Err(ApiError::invalid_jid(format!(
+            "Phone {phone} is not on whatsapp"
+        )));
+    };
+    let resolved_pn = reg.jid.to_non_ad();
+    if let Ok(Some(entry)) = client.get_lid_pn_entry(&resolved_pn).await {
+        return Ok(LidResponse {
+            lid: Jid::lid(&*entry.lid).to_string(),
+            pn: Jid::pn(&*entry.phone_number).to_string(),
+        });
+    }
+    let infos = client
+        .contacts()
+        .get_user_info(std::slice::from_ref(&resolved_pn))
+        .await
+        .map_err(ApiError::internal)?;
+    if let Some((_, info)) = infos.into_iter().next()
+        && let Some(lid) = info.lid
+    {
+        return Ok(LidResponse {
+            lid: lid.to_non_ad().to_string(),
+            pn: resolved_pn.to_string(),
+        });
+    }
+    Err(ApiError::new(
+        axum::http::StatusCode::NOT_FOUND,
+        "NOT_FOUND",
+        "LID mapping not found",
+    ))
 }
 
 fn privacy_value(value: &PrivacyValue) -> String {

@@ -8,7 +8,9 @@ pub mod presence;
 pub mod rich;
 pub mod sticker;
 
-pub use interactive::{InteractiveRequest, send_interactive};
+pub use interactive::{
+    InteractiveReplyRequest, InteractiveRequest, send_interactive, send_interactive_reply,
+};
 pub use media::{
     AudioRequest, FileRequest, ImageRequest, SendSettings, VideoRequest, send_audio, send_file,
     send_image, send_video,

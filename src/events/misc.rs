@@ -3,9 +3,9 @@
 use serde_json::{Map, Value, json};
 
 use super::{
-    CALL_OFFER, CHAT_PRESENCE, LABEL_ASSOCIATION, LABEL_EDIT, NEWSLETTER_JOINED, NEWSLETTER_LEFT,
-    NEWSLETTER_MESSAGE, NEWSLETTER_MUTE, PRESENCE, Resolver, group::group_envelope, normalize,
-    rfc3339,
+    CALL_OFFER, CHAT_ARCHIVE, CHAT_PRESENCE, LABEL_ASSOCIATION, LABEL_EDIT, NEWSLETTER_JOINED,
+    NEWSLETTER_LEFT, NEWSLETTER_MESSAGE, NEWSLETTER_MUTE, PRESENCE, Resolver,
+    group::group_envelope, normalize, rfc3339, rfc3339_millis,
 };
 use crate::wa::{self, Jid};
 
@@ -195,6 +195,37 @@ pub async fn label_association_envelope<R: Resolver>(
         normalize(r, &chat).await.to_string().into(),
     );
     group_envelope(LABEL_ASSOCIATION, device_id, ts, Value::Object(p))
+}
+
+/// `chat.archive` (GOWA v10.11.0 `Chat Archive Events`).
+pub async fn chat_archive_envelope<R: Resolver>(
+    r: &R,
+    chat: &Jid,
+    archived: bool,
+    from_full_sync: bool,
+    device_id: &str,
+    ts: i64,
+) -> Map<String, Value> {
+    let mut p = Map::new();
+    let chat = chat.to_non_ad();
+    if chat.is_lid() {
+        p.insert("chat_lid".into(), chat.to_string().into());
+    }
+    p.insert(
+        "chat_id".into(),
+        normalize(r, &chat).await.to_string().into(),
+    );
+    p.insert("archived".into(), archived.into());
+    p.insert("from_full_sync".into(), from_full_sync.into());
+
+    let mut env = Map::new();
+    env.insert("event".into(), CHAT_ARCHIVE.into());
+    if !device_id.is_empty() {
+        env.insert("device_id".into(), device_id.into());
+    }
+    env.insert("timestamp".into(), rfc3339_millis(ts).into());
+    env.insert("payload".into(), Value::Object(p));
+    env
 }
 
 /// `last_seen` is omitted when unknown (hidden by the contact).

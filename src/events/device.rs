@@ -126,3 +126,43 @@ pub fn connect_failure_payload(code: i32, message: Option<&str>) -> Value {
     }
     v
 }
+
+/// Monotonic sequence number (milliseconds since epoch) for `device.qr` and
+/// `device.paired` (GOWA v10.10.0).
+pub fn next_device_sequence() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static LAST: AtomicI64 = AtomicI64::new(0);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut prev = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = now_ms.max(prev + 1);
+        match LAST.compare_exchange_weak(prev, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(cur) => prev = cur,
+        }
+    }
+}
+
+/// `device.qr` payload (GOWA v10.10.0).
+pub fn qr_payload(
+    status: &str,
+    sequence: i64,
+    qr_code: Option<&str>,
+    expires_in_secs: Option<u64>,
+    now: i64,
+) -> Value {
+    let mut v = json!({
+        "status": status,
+        "sequence": sequence,
+    });
+    if status == "code" {
+        if let Some(code) = qr_code {
+            v["qr_code"] = code.into();
+        }
+        if let Some(secs) = expires_in_secs {
+            v["expires_in_seconds"] = secs.into();
+            v["expires_at"] = rfc3339(now + secs as i64).into();
+        }
+    }
+    v
+}

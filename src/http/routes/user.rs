@@ -28,7 +28,8 @@ pub fn router() -> Router<AppState> {
         .route("/user/my/groups", get(my_groups))
         .route("/user/my/newsletters", get(my_newsletters))
         .route("/user/business-profile", get(business_profile))
-        .route("/user/my/privacy", get(my_privacy))
+        .route("/user/my/privacy", get(my_privacy).post(change_privacy))
+        .route("/user/lid", get(user_lid))
         .route("/user/my/contacts", get(my_contacts))
         .route("/user/my/contacts/detailed", get(my_contacts_detailed))
         .route("/user/my/blocklist", get(my_blocklist))
@@ -98,6 +99,22 @@ fn go_parse_bool(raw: &str) -> Option<bool> {
 async fn my_privacy(Extension(Device(device)): Extension<Device>) -> ApiResult<Response> {
     let res = user::my_privacy(&device).await?;
     Ok(response::success("Success get privacy", res))
+}
+
+async fn change_privacy(
+    Extension(Device(device)): Extension<Device>,
+    Body(req): Body<user::ChangePrivacyRequest>,
+) -> ApiResult<Response> {
+    let res = user::change_privacy(&device, req).await?;
+    Ok(response::success("Success update privacy", res))
+}
+
+async fn user_lid(
+    Extension(Device(device)): Extension<Device>,
+    Query(q): Query<PhoneQuery>,
+) -> ApiResult<Response> {
+    let res = user::user_lid(&device, &q.phone).await?;
+    Ok(response::success("Success get LID", res))
 }
 
 async fn my_contacts(

@@ -93,6 +93,7 @@ pub struct VideoRequest {
     pub compress: bool,
     pub hd: bool,
     pub gif_playback: bool,
+    pub as_note: bool,
     pub video_url: Option<String>,
     pub allow_reshare: bool,
 }
@@ -617,6 +618,28 @@ pub async fn send_video(
     validate_duration(req.duration)?;
     validate_allow_reshare(req.allow_reshare, &req.phone)?;
     validate_mentions(&req.mentions)?;
+    if req.as_note {
+        if !req.caption.is_empty() {
+            return Err(ApiError::validation(
+                "caption: cannot be used with as_note.",
+            ));
+        }
+        if req.view_once {
+            return Err(ApiError::validation(
+                "view_once: cannot be used with as_note.",
+            ));
+        }
+        if req.gif_playback {
+            return Err(ApiError::validation(
+                "gif_playback: cannot be used with as_note.",
+            ));
+        }
+        if req.phone.ends_with("@newsletter") || req.phone == "status@broadcast" {
+            return Err(ApiError::validation(
+                "as_note: not supported for channels or status updates.",
+            ));
+        }
+    }
 
     let (client, recipient) = prologue(device, &req.phone, settings).await?;
     let raw = source(
@@ -655,6 +678,11 @@ pub async fn send_video(
     .await?;
     if let Some(v) = built.message.video_message.as_option_mut() {
         v.view_once = Some(req.view_once);
+    }
+    if req.as_note
+        && let Some(v) = built.message.video_message.take()
+    {
+        built.message.ptv_message = crate::wa::sdk::protobuf::MessageField::some(v);
     }
     let label = if req.caption.is_empty() {
         "🎥 Video"

@@ -73,7 +73,7 @@ fn require_group_id(group_id: &str) -> ApiResult<()> {
     if group_id.is_empty() {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "INVALID_GROUP_ID",
+            "VALIDATION_ERROR",
             "Group ID cannot be empty",
         ));
     }

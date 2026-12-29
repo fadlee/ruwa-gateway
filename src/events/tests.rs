@@ -1547,7 +1547,13 @@ mod business {
         buttons.header = Some(pm::buttons_message::Header::Text("Support".into()));
         buttons.content_text = some("Please choose the service");
         buttons.footer_text = some("Reply with a button");
-        buttons.buttons = vec![button("sales", "Sales"), button("support", "Support")];
+        let mut nf_info = pm::buttons_message::button::NativeFlowInfo::default();
+        nf_info.name = some("quick_reply");
+        nf_info.params_json = some(r#"{"display_text":"Support","id":"support"}"#);
+        let mut nf_btn = pm::buttons_message::Button::default();
+        nf_btn.button_id = some("support");
+        nf_btn.native_flow_info = MessageField::some(nf_info);
+        buttons.buttons = vec![button("sales", "Sales"), nf_btn];
         let actual = payload(field(
             |m, v| m.buttons_message = MessageField::some(v),
             buttons,
@@ -1585,7 +1591,7 @@ mod business {
         assert_eq!(actual["interactive"], actual["body"]);
         assert_eq!(
             actual["buttons"],
-            json!({"body": "Pilih", "buttons": [{"type": "quick_reply", "text": "Ya", "id": "ya"}]})
+            json!({"body": "Pilih", "buttons": [{"type": "quick_reply", "reply_kind": "native_flow", "text": "Ya", "id": "ya"}]})
         );
         assert!(actual.get("selection").is_none());
     }

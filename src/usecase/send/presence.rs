@@ -84,30 +84,41 @@ pub async fn send_chat_presence(
 ) -> ApiResult<SendResponse> {
     req.phone = jid::sanitize_phone(&req.phone);
     required(&[("phone", &req.phone), ("action", &req.action)])?;
-    if !matches!(req.action.as_str(), "start" | "stop") {
+    if !matches!(req.action.as_str(), "start" | "recording" | "stop") {
         chat::ozzo([("action", "must be a valid value".to_owned())].into())?;
     }
     validate_phone_number(&req.phone)?;
     let client = must_login(device)?;
     let recipient = chat_presence_recipient(&client, &req.phone).await?;
-    let (message_id, verb) = if req.action == "start" {
-        client
-            .chatstate()
-            .send_composing(&recipient)
-            .await
-            .map_err(ApiError::internal)?;
-        ("chat-presence-start", "start")
-    } else {
-        client
-            .chatstate()
-            .send_paused(&recipient)
-            .await
-            .map_err(ApiError::internal)?;
-        ("chat-presence-stop", "stop")
+    let (message_id, verb, what) = match req.action.as_str() {
+        "start" => {
+            client
+                .chatstate()
+                .send_composing(&recipient)
+                .await
+                .map_err(ApiError::internal)?;
+            ("chat-presence-start", "start", "typing")
+        }
+        "recording" => {
+            client
+                .chatstate()
+                .send_recording(&recipient)
+                .await
+                .map_err(ApiError::internal)?;
+            ("chat-presence-recording", "recording", "recording")
+        }
+        _ => {
+            client
+                .chatstate()
+                .send_paused(&recipient)
+                .await
+                .map_err(ApiError::internal)?;
+            ("chat-presence-stop", "stop", "typing")
+        }
     };
     Ok(SendResponse {
         message_id: message_id.into(),
-        status: format!("Send chat presence {verb} typing success {}", req.phone),
+        status: format!("Send chat presence {verb} {what} success {}", req.phone),
         ..Default::default()
     })
 }

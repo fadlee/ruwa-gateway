@@ -14,8 +14,8 @@ mod receipt;
 
 pub use device::{
     connect_failure_payload, connect_failure_reason, device_envelope, disconnected_payload,
-    logged_out_payload, paired_payload, reachout_timelock_payload, temp_ban_reason,
-    temporary_ban_payload,
+    logged_out_payload, next_device_sequence, paired_payload, qr_payload,
+    reachout_timelock_payload, temp_ban_reason, temporary_ban_payload,
 };
 pub use group::{
     group_info_envelope, group_joined_envelope, group_participants_envelope, group_picture_envelope,
@@ -24,9 +24,9 @@ pub(crate) use message::is_status;
 pub use message::{DeletedView, message_deleted_envelope, message_payload};
 pub use misc::{
     CallOfferView, CallStateView, ChatPresenceView, LabelEditView, LiveMessageView,
-    call_offer_envelope, call_state_envelope, chat_presence_envelope, label_association_envelope,
-    label_edit_envelope, newsletter_change_envelope, newsletter_message_envelope,
-    presence_envelope,
+    call_offer_envelope, call_state_envelope, chat_archive_envelope, chat_presence_envelope,
+    label_association_envelope, label_edit_envelope, newsletter_change_envelope,
+    newsletter_message_envelope, presence_envelope,
 };
 pub use poll::definition as poll_definition;
 pub use receipt::{receipt_envelope, should_forward_receipt};
@@ -50,6 +50,8 @@ pub const DEVICE_LOGGED_OUT: &str = "device.logged_out";
 pub const DEVICE_PAIRED: &str = "device.paired";
 pub const DEVICE_CONNECTED: &str = "device.connected";
 pub const DEVICE_DISCONNECTED: &str = "device.disconnected";
+pub const DEVICE_QR: &str = "device.qr";
+pub const CHAT_ARCHIVE: &str = "chat.archive";
 pub const CHAT_PRESENCE: &str = "chat_presence";
 pub const DEVICE_TEMPORARY_BAN: &str = "device.temporary_ban";
 pub const DEVICE_REACHOUT_TIMELOCK: &str = "device.reachout_timelock";
@@ -207,6 +209,13 @@ pub fn rfc3339(unix_secs: i64) -> String {
     DateTime::<Utc>::from_timestamp(unix_secs, 0)
         .unwrap_or_default()
         .to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// RFC 3339 UTC with millisecond precision (used by `chat.archive`).
+pub fn rfc3339_millis(unix_secs: i64) -> String {
+    DateTime::<Utc>::from_timestamp(unix_secs, 0)
+        .unwrap_or_default()
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 /// `APP_TIMEZONE` (GOWA `config.AppLocation`), set once at startup.

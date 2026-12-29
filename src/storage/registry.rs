@@ -23,6 +23,8 @@ diesel::table! {
         is_business -> Bool,
         last_paired_jid -> Text,
         paired_at -> BigInt,
+        api_key_hash -> Text,
+        api_key_scopes -> Text,
     }
 }
 
@@ -48,6 +50,10 @@ pub struct DeviceRecord {
     pub last_paired_jid: String,
     /// When `last_paired_jid` was first paired with this slot.
     pub paired_at: i64,
+    /// SHA-256 hex digest of the active Device API key (empty when unset).
+    pub api_key_hash: String,
+    /// JSON array of granted Device API scopes (empty when unset).
+    pub api_key_scopes: String,
 }
 
 /// Per-device webhook settings as the API exposes them.
@@ -79,6 +85,8 @@ impl DeviceRecord {
             is_business: false,
             last_paired_jid: String::new(),
             paired_at: 0,
+            api_key_hash: String::new(),
+            api_key_scopes: String::new(),
         }
     }
 
@@ -120,6 +128,46 @@ impl Registry {
             .run(move |c| {
                 diesel::insert_into(devices::table)
                     .values(&record)
+                    .execute(c)
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_api_key(
+        &self,
+        device_id: &str,
+        hash: &str,
+        scopes: &[String],
+        now: i64,
+    ) -> anyhow::Result<()> {
+        let id = device_id.to_owned();
+        let hash = hash.to_owned();
+        let scopes_json = serde_json::to_string(scopes)?;
+        self.db
+            .run(move |c| {
+                diesel::update(devices::table.find(id))
+                    .set((
+                        devices::api_key_hash.eq(hash),
+                        devices::api_key_scopes.eq(scopes_json),
+                        devices::updated_at.eq(now),
+                    ))
+                    .execute(c)
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub async fn clear_api_key(&self, device_id: &str, now: i64) -> anyhow::Result<()> {
+        let id = device_id.to_owned();
+        self.db
+            .run(move |c| {
+                diesel::update(devices::table.find(id))
+                    .set((
+                        devices::api_key_hash.eq(""),
+                        devices::api_key_scopes.eq(""),
+                        devices::updated_at.eq(now),
+                    ))
                     .execute(c)
             })
             .await?;

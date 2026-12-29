@@ -38,10 +38,15 @@ pub fn router() -> Router<AppState> {
         )
         .route("/devices/{device_id}/proxy", get(get_proxy).put(set_proxy))
         .route("/devices/{device_id}/proxy/check", post(check_proxy))
+        .route(
+            "/devices/{device_id}/api-key",
+            post(generate_api_key).delete(revoke_api_key),
+        )
+        .route("/devices/{device_id}/api-key/rotate", post(rotate_api_key))
 }
 
 fn bad_request(message: &str) -> ApiError {
-    ApiError::new(StatusCode::BAD_REQUEST, "BAD_REQUEST", message)
+    ApiError::new(StatusCode::BAD_REQUEST, "VALIDATION_ERROR", message)
 }
 
 async fn views(state: &AppState) -> Vec<dev::DeviceView> {
@@ -66,11 +71,175 @@ async fn list(
             .then_with(|| a.id().cmp(b.id()))
     });
     let with_ref = q.get("include_sender_ref").is_some_and(|v| v == "true");
-    let view = if with_ref { dev::view } else { dev::list_view };
-    let views: Vec<_> = devices.iter().map(|d| view(d)).collect();
+    let with_scopes = q.get("include_api_key_scopes").is_some_and(|v| v == "true");
+    let views: Vec<_> = devices
+        .iter()
+        .map(|d| dev::view_with_options(d, with_ref, with_scopes))
+        .collect();
     Ok(response::success(
         "List devices",
         pagination::paginate(views, limit, offset),
+    ))
+}
+
+const ALLOWED_DEVICE_SCOPES: &[&str] = &[
+    "whatsapp:read",
+    "whatsapp:send",
+    "whatsapp:manage",
+    "whatsapp:privacy",
+    "whatsapp:delete",
+    "whatsapp:delete_chat",
+    "whatsapp:session",
+];
+
+#[derive(Debug, Deserialize)]
+struct DeviceApiKeyRequest {
+    scopes: Vec<String>,
+}
+
+fn validate_api_key_scopes(scopes: &[String]) -> ApiResult<Vec<String>> {
+    if scopes.is_empty() {
+        return Err(ApiError::validation("scopes: cannot be empty."));
+    }
+    let mut out = Vec::with_capacity(scopes.len());
+    for raw in scopes {
+        let s = raw.trim();
+        if !ALLOWED_DEVICE_SCOPES.contains(&s) {
+            return Err(ApiError::validation(format!(
+                "scopes: unsupported scope '{s}'."
+            )));
+        }
+        if out.iter().any(|x: &String| x == s) {
+            return Err(ApiError::validation(format!(
+                "scopes: duplicate scope '{s}'."
+            )));
+        }
+        out.push(s.to_owned());
+    }
+    Ok(out)
+}
+
+fn new_device_api_key() -> String {
+    let a = uuid::Uuid::new_v4().simple().to_string();
+    let b = uuid::Uuid::new_v4().simple().to_string();
+    format!("gowa_dev_{a}{b}")
+}
+
+fn require_admin(
+    principal: Option<axum::Extension<crate::http::auth::AuthPrincipal>>,
+) -> ApiResult<()> {
+    if matches!(
+        principal,
+        Some(axum::Extension(
+            crate::http::auth::AuthPrincipal::Device { .. }
+        ))
+    ) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN",
+            "administrator credentials required",
+        ));
+    }
+    Ok(())
+}
+
+async fn generate_api_key(
+    State(state): State<AppState>,
+    Path(device_id): Path<String>,
+    principal: Option<axum::Extension<crate::http::auth::AuthPrincipal>>,
+    body: Result<Body<DeviceApiKeyRequest>, ApiError>,
+) -> ApiResult<Response> {
+    require_admin(principal)?;
+    let device = state
+        .devices
+        .find(&device_id)
+        .await
+        .ok_or_else(|| ApiError::device_not_found(&device_id))?;
+    if device.has_api_key() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "CONFLICT",
+            "device already has an active API key; rotate or revoke it first",
+        ));
+    }
+    let Body(req) = body.map_err(|_| bad_request("Invalid request body"))?;
+    let scopes = validate_api_key_scopes(&req.scopes)?;
+    let key = new_device_api_key();
+    let hash = crate::http::auth::hash_api_key(&key);
+    device
+        .set_api_key(&hash, scopes.clone())
+        .await
+        .map_err(ApiError::internal)?;
+    state.devices.hub().disconnect_device(device.id());
+    Ok(response::success(
+        "Device API key created",
+        serde_json::json!({
+            "device_id": device.id(),
+            "api_key": key,
+            "scopes": scopes,
+        }),
+    ))
+}
+
+async fn rotate_api_key(
+    State(state): State<AppState>,
+    Path(device_id): Path<String>,
+    principal: Option<axum::Extension<crate::http::auth::AuthPrincipal>>,
+    bytes: axum::body::Bytes,
+) -> ApiResult<Response> {
+    require_admin(principal)?;
+    let device = state
+        .devices
+        .find(&device_id)
+        .await
+        .ok_or_else(|| ApiError::device_not_found(&device_id))?;
+    if !device.has_api_key() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "CONFLICT",
+            "device has no active API key",
+        ));
+    }
+    let scopes = if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        device.api_key_scopes()
+    } else {
+        let req: DeviceApiKeyRequest =
+            serde_json::from_slice(&bytes).map_err(|_| bad_request("Invalid request body"))?;
+        validate_api_key_scopes(&req.scopes)?
+    };
+    let key = new_device_api_key();
+    let hash = crate::http::auth::hash_api_key(&key);
+    device
+        .set_api_key(&hash, scopes.clone())
+        .await
+        .map_err(ApiError::internal)?;
+    state.devices.hub().disconnect_device(device.id());
+    Ok(response::success(
+        "Device API key updated",
+        serde_json::json!({
+            "device_id": device.id(),
+            "api_key": key,
+            "scopes": scopes,
+        }),
+    ))
+}
+
+async fn revoke_api_key(
+    State(state): State<AppState>,
+    Path(device_id): Path<String>,
+    principal: Option<axum::Extension<crate::http::auth::AuthPrincipal>>,
+) -> ApiResult<Response> {
+    require_admin(principal)?;
+    let device = state
+        .devices
+        .find(&device_id)
+        .await
+        .ok_or_else(|| ApiError::device_not_found(&device_id))?;
+    device.clear_api_key().await.map_err(ApiError::internal)?;
+    state.devices.hub().disconnect_device(device.id());
+    Ok(response::success(
+        "Device API key updated",
+        serde_json::json!({ "device_id": device.id() }),
     ))
 }
 

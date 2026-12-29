@@ -427,6 +427,232 @@ pub async fn send_interactive(
     })
 }
 
+const MAX_REPLY_ID: usize = 128;
+const MAX_REPLY_SELECTED_ID: usize = 512;
+const MAX_REPLY_TITLE: usize = 1024;
+const MAX_REPLY_DESCRIPTION: usize = 1024;
+const MAX_REPLY_NAME: usize = 128;
+const MAX_REPLY_PARAMS: usize = 8192;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct InteractiveReplyRequest {
+    #[serde(deserialize_with = "nullable")]
+    pub phone: String,
+    #[serde(deserialize_with = "nullable")]
+    pub reply_message_id: String,
+    #[serde(deserialize_with = "nullable")]
+    pub kind: String,
+    #[serde(deserialize_with = "nullable")]
+    pub selected_id: String,
+    #[serde(deserialize_with = "nullable")]
+    pub title: String,
+    #[serde(deserialize_with = "nullable")]
+    pub description: String,
+    pub index: Option<u32>,
+    #[serde(deserialize_with = "nullable")]
+    pub name: String,
+    #[serde(deserialize_with = "nullable")]
+    pub params_json: String,
+}
+
+fn validate_interactive_reply(req: &InteractiveReplyRequest) -> ApiResult<(&'static str, String)> {
+    let mut errors = BTreeMap::new();
+    if req.phone.trim().is_empty() {
+        errors.insert("phone", "cannot be blank".to_owned());
+    }
+    if req.reply_message_id.trim().is_empty() {
+        errors.insert("reply_message_id", "cannot be blank".to_owned());
+    } else if req.reply_message_id.len() > MAX_REPLY_ID {
+        errors.insert(
+            "reply_message_id",
+            format!("must be at most {MAX_REPLY_ID} bytes"),
+        );
+    }
+    if req.title.trim().is_empty() {
+        errors.insert("title", "cannot be blank".to_owned());
+    } else if req.title.len() > MAX_REPLY_TITLE {
+        errors.insert("title", format!("must be at most {MAX_REPLY_TITLE} bytes"));
+    }
+    if req.description.len() > MAX_REPLY_DESCRIPTION {
+        errors.insert(
+            "description",
+            format!("must be at most {MAX_REPLY_DESCRIPTION} bytes"),
+        );
+    }
+    if req.selected_id.len() > MAX_REPLY_SELECTED_ID {
+        errors.insert(
+            "selected_id",
+            format!("must be at most {MAX_REPLY_SELECTED_ID} bytes"),
+        );
+    }
+    if req.name.len() > MAX_REPLY_NAME {
+        errors.insert("name", format!("must be at most {MAX_REPLY_NAME} bytes"));
+    }
+    let kind = match req.kind.trim() {
+        "list" => "list",
+        "buttons" | "button" => "buttons",
+        "template" | "template_button" => "template",
+        "native_flow" => "native_flow",
+        "" => {
+            errors.insert("kind", "cannot be blank".to_owned());
+            ""
+        }
+        _ => {
+            errors.insert(
+                "kind",
+                "must be list, buttons, template, or native_flow".to_owned(),
+            );
+            ""
+        }
+    };
+    ozzo(errors)?;
+
+    let mut params_out = req.params_json.clone();
+    match kind {
+        "list" | "buttons" | "template" => {
+            if req.selected_id.trim().is_empty() {
+                return Err(invalid("selected_id: cannot be blank."));
+            }
+        }
+        "native_flow" => {
+            let name = req.name.trim();
+            if name.is_empty() {
+                return Err(invalid("name: cannot be blank."));
+            }
+            let mut obj = if req.params_json.trim().is_empty() {
+                Map::new()
+            } else {
+                let parsed: Value = serde_json::from_str(&req.params_json)
+                    .map_err(|_| invalid("params_json must be a valid JSON object"))?;
+                match parsed {
+                    Value::Object(m) => m,
+                    _ => return Err(invalid("params_json must be a JSON object")),
+                }
+            };
+            if matches!(name, "quick_reply" | "single_select") {
+                let has_id = obj
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !has_id {
+                    if req.selected_id.trim().is_empty() {
+                        return Err(invalid(
+                            "params_json.id or selected_id is required for quick_reply and single_select",
+                        ));
+                    }
+                    obj.insert("id".into(), Value::String(req.selected_id.clone()));
+                }
+            }
+            params_out = serde_json::to_string(&obj).map_err(ApiError::internal)?;
+            if params_out.len() > MAX_REPLY_PARAMS {
+                return Err(invalid(format!(
+                    "params_json must be at most {MAX_REPLY_PARAMS} bytes"
+                )));
+            }
+        }
+        _ => {}
+    }
+    Ok((kind, params_out))
+}
+
+/// `POST /send/interactive-reply` (GOWA v10.11.0, experimental).
+pub async fn send_interactive_reply(
+    device: &DeviceInstance,
+    mut req: InteractiveReplyRequest,
+    settings: SendSettings,
+) -> ApiResult<SendResponse> {
+    req.phone = jid::sanitize_phone(&req.phone);
+    let (kind, params_json) = validate_interactive_reply(&req)?;
+    validate_phone_number(&req.phone)?;
+
+    let (client, recipient) = prologue(device, &req.phone, settings).await?;
+    let reply_id = req.reply_message_id.trim();
+    let quoted = device
+        .chats()
+        .get_message(&device.storage_partition(), reply_id)
+        .await
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| {
+            ApiError::validation(format!(
+                "reply_message_id: message '{reply_id}' not found in this device's chat history."
+            ))
+        })?;
+    let mut ci = proto::ContextInfo::default();
+    ci.stanza_id = Some(quoted.id.clone());
+    if !quoted.sender.is_empty() {
+        ci.participant = Some(quoted.sender.clone());
+    }
+    if !quoted.content.is_empty() {
+        let mut qm = proto::Message::default();
+        qm.conversation = Some(quoted.content.clone());
+        ci.quoted_message = MessageField::some(qm);
+    }
+
+    let mut message = proto::Message::default();
+    match kind {
+        "list" => {
+            use proto::message::list_response_message as lr;
+            let mut single = lr::SingleSelectReply::default();
+            single.selected_row_id = Some(req.selected_id.clone());
+            let mut r = proto::message::ListResponseMessage::default();
+            r.title = Some(req.title.clone());
+            r.list_type = Some(lr::ListType::SINGLE_SELECT);
+            r.single_select_reply = MessageField::some(single);
+            if !req.description.is_empty() {
+                r.description = Some(req.description.clone());
+            }
+            r.context_info = MessageField::some(ci);
+            message.list_response_message = MessageField::some(r);
+        }
+        "buttons" => {
+            use proto::message::buttons_response_message as br;
+            let mut r = proto::message::ButtonsResponseMessage::default();
+            r.selected_button_id = Some(req.selected_id.clone());
+            r.r#type = Some(br::Type::DISPLAY_TEXT);
+            r.response = Some(br::Response::SelectedDisplayText(req.title.clone()));
+            r.context_info = MessageField::some(ci);
+            message.buttons_response_message = MessageField::some(r);
+        }
+        "template" => {
+            let mut r = proto::message::TemplateButtonReplyMessage::default();
+            r.selected_id = Some(req.selected_id.clone());
+            r.selected_display_text = Some(req.title.clone());
+            r.selected_index = req.index;
+            r.context_info = MessageField::some(ci);
+            message.template_button_reply_message = MessageField::some(r);
+        }
+        "native_flow" => {
+            use proto::message::interactive_response_message as ir;
+            let mut flow = ir::NativeFlowResponseMessage::default();
+            flow.name = Some(req.name.trim().to_owned());
+            flow.params_json = Some(params_json);
+            flow.version = Some(3);
+            let mut body = ir::Body::default();
+            body.text = Some(req.title.clone());
+            let mut r = proto::message::InteractiveResponseMessage::default();
+            r.body = MessageField::some(body);
+            r.interactive_response_message = Some(
+                ir::InteractiveResponseMessage::NativeFlowResponseMessage(Box::new(flow)),
+            );
+            r.context_info = MessageField::some(ci);
+            message.interactive_response_message = MessageField::some(r);
+        }
+        _ => unreachable!(),
+    }
+
+    let message_id = deliver(device, &client, &recipient, message, &req.title).await?;
+    Ok(SendResponse {
+        status: format!(
+            "Interactive reply sent to {} (server timestamp: {})",
+            req.phone,
+            server_time()
+        ),
+        message_id,
+        ..Default::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use base64::prelude::BASE64_STANDARD;

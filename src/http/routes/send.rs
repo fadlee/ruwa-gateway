@@ -23,9 +23,9 @@ use crate::{
         schedule::{ListQuery, ScheduleOptions},
         send::{
             self, AudioRequest, ChatPresenceRequest, ContactRequest, DRY_RUN, DRY_RUN_CODE,
-            FileRequest, ImageRequest, InteractiveRequest, LinkRequest, LocationRequest,
-            MessageRequest, PollRequest, PresenceRequest, SendResponse, SendSettings,
-            StickerRequest, VideoRequest,
+            FileRequest, ImageRequest, InteractiveReplyRequest, InteractiveRequest, LinkRequest,
+            LocationRequest, MessageRequest, PollRequest, PresenceRequest, SendResponse,
+            SendSettings, StickerRequest, VideoRequest,
         },
     },
     wa::jid,
@@ -35,6 +35,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/send/message", post(send_message))
         .route("/send/interactive", post(send_interactive))
+        .route("/send/interactive-reply", post(send_interactive_reply))
         .route("/send/image", post(send_image))
         .route("/send/file", post(send_file))
         .route("/send/video", post(send_video))
@@ -145,6 +146,19 @@ async fn send_interactive(
     Ok(ok(
         send::send_interactive(&device, req, settings(&state)).await?
     ))
+}
+
+async fn send_interactive_reply(
+    State(state): State<AppState>,
+    Extension(Device(device)): Extension<Device>,
+    Body(req): Body<InteractiveReplyRequest>,
+) -> ApiResult<Response> {
+    Ok(ok(send::send_interactive_reply(
+        &device,
+        req,
+        settings(&state),
+    )
+    .await?))
 }
 
 async fn send_image(

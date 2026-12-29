@@ -37,6 +37,9 @@ pub struct Button {
     pub phone_number: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub code: String,
+    /// `buttons`, `template`, or `native_flow` for `quick_reply` buttons (GOWA v10.11.0).
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub reply_kind: &'static str,
     /// `single_select` options.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<Row>,
@@ -214,6 +217,9 @@ fn native_flow_button(name: &str, params: &str, fallback_id: &str) -> Button {
         }
         _ => {
             button.kind = name.to_owned();
+            if name == "quick_reply" {
+                button.reply_kind = "native_flow";
+            }
             button.id = or_owned(p.id, fallback_id);
             button.rows = p.rows;
         }
@@ -243,6 +249,7 @@ fn template_button(button: &proto::HydratedTemplateButton) -> Option<Button> {
     Some(match button.hydrated_button.as_ref()? {
         HydratedButton::QuickReplyButton(b) => Button {
             kind: "quick_reply".into(),
+            reply_kind: "template",
             text: owned(&b.display_text),
             id: owned(&b.id),
             ..Default::default()
@@ -341,6 +348,7 @@ pub fn buttons(msg: &Message) -> Option<BusinessMessage> {
                 ),
                 None => Button {
                     kind: "quick_reply".into(),
+                    reply_kind: "buttons",
                     text: button
                         .button_text
                         .as_option()

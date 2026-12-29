@@ -17,15 +17,27 @@ pub struct WsMessage {
     pub result: Value,
 }
 
+/// Webhook event broadcast to `/ws?events=...` subscribers.
+#[derive(Debug, Clone)]
+pub struct WsWebhookEvent {
+    pub device_id: String,
+    pub event: String,
+    pub envelope: serde_json::Map<String, Value>,
+}
+
 #[derive(Clone)]
 pub struct Hub {
     tx: broadcast::Sender<String>,
+    event_tx: broadcast::Sender<WsWebhookEvent>,
+    disconnect_tx: broadcast::Sender<String>,
 }
 
 impl Default for Hub {
     fn default() -> Self {
         Self {
             tx: broadcast::channel(CAPACITY).0,
+            event_tx: broadcast::channel(CAPACITY).0,
+            disconnect_tx: broadcast::channel(CAPACITY).0,
         }
     }
 }
@@ -43,8 +55,33 @@ impl Hub {
         }
     }
 
+    pub fn publish_event(
+        &self,
+        device_id: impl Into<String>,
+        event: impl Into<String>,
+        envelope: serde_json::Map<String, Value>,
+    ) {
+        let _ = self.event_tx.send(WsWebhookEvent {
+            device_id: device_id.into(),
+            event: event.into(),
+            envelope,
+        });
+    }
+
+    pub fn disconnect_device(&self, device_id: impl Into<String>) {
+        let _ = self.disconnect_tx.send(device_id.into());
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<String> {
         self.tx.subscribe()
+    }
+
+    pub fn subscribe_events(&self) -> broadcast::Receiver<WsWebhookEvent> {
+        self.event_tx.subscribe()
+    }
+
+    pub fn subscribe_disconnects(&self) -> broadcast::Receiver<String> {
+        self.disconnect_tx.subscribe()
     }
 }
 

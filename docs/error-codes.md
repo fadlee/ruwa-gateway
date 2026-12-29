@@ -15,7 +15,7 @@ Error dirender `Recovery` middleware GOWA sebagai `{code, message, results?}`:
 
 | HTTP | `code` | Message tetap | Sumber | Status di ruwa |
 |---|---|---|---|---|
-| 400 | `VALIDATION_ERROR` | (bervariasi; format ozzo `field: cannot be blank.`) | `ValidationError` | ✅ |
+| 400 | `VALIDATION_ERROR` | (bervariasi; termasuk generic bad request menggantikan `BAD_REQUEST`, `INVALID_REQUEST`, `INVALID_GROUP_ID` sejak v10.9.0) | `ValidationError` | ✅ |
 | 400 | `ALREADY_LOGGED_IN` | `you are already logged in.` | `ErrAlreadyLoggedIn` | ✅ |
 | 401 | `AUTHENTICATION_ERROR` | `you are not connect to services server, please reconnect` | `ErrNotConnected` | ✅ |
 | 401 | `AUTHENTICATION_ERROR` | `you are not logged in` | `ErrNotLoggedIn` | ✅ |

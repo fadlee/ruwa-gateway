@@ -414,7 +414,7 @@ fn directory_query(pairs: &[(String, String)]) -> ApiResult<DirectoryQuery> {
         // GOWA's struct binding refuses it before any field is checked.
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
-            "INVALID_REQUEST",
+            "VALIDATION_ERROR",
             "Invalid request query",
         ));
     }

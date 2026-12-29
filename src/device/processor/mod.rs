@@ -201,9 +201,20 @@ async fn handle(
                 code: qr.code.clone(),
                 timeout: qr.timeout,
             }));
+            let now = super::now();
+            let seq = events::next_device_sequence();
+            let payload =
+                events::qr_payload("code", seq, Some(&qr.code), Some(qr.timeout.as_secs()), now);
+            let env = events::device_envelope(events::DEVICE_QR, device.id(), None, payload, now);
+            webhook.send(events::DEVICE_QR, env, &device.webhook());
         }
         Event::PairingQrCodesExhausted(_) => {
             tracing::info!(device = %device.id(), "QR codes exhausted; stopping until next login");
+            let now = super::now();
+            let seq = events::next_device_sequence();
+            let payload = events::qr_payload("timeout", seq, None, None, now);
+            let env = events::device_envelope(events::DEVICE_QR, device.id(), None, payload, now);
+            webhook.send(events::DEVICE_QR, env, &device.webhook());
             let device = device.clone();
             tokio::spawn(async move {
                 if !device.is_logged_in() {
@@ -239,22 +250,29 @@ async fn handle(
                 .client()
                 .and_then(|c| c.lid())
                 .map(|l| l.to_non_ad().to_string());
+            let mut paired = events::paired_payload(
+                &jid_str,
+                lid.as_deref(),
+                (!ok.platform.is_empty()).then_some(ok.platform.as_str()),
+                (!ok.business_name.is_empty()).then_some(ok.business_name.as_str()),
+            );
+            paired["sequence"] = events::next_device_sequence().into();
             let env = events::device_envelope(
                 events::DEVICE_PAIRED,
                 device.id(),
                 Some(&jid_str),
-                events::paired_payload(
-                    &jid_str,
-                    lid.as_deref(),
-                    (!ok.platform.is_empty()).then_some(ok.platform.as_str()),
-                    (!ok.business_name.is_empty()).then_some(ok.business_name.as_str()),
-                ),
+                paired,
                 super::now(),
             );
             webhook.send(events::DEVICE_PAIRED, env, &device.webhook());
         }
         Event::PairError(e) => {
             tracing::warn!(device = %device.id(), error = %e.error, "pairing failed");
+            let now = super::now();
+            let seq = events::next_device_sequence();
+            let payload = events::qr_payload("error", seq, None, None, now);
+            let env = events::device_envelope(events::DEVICE_QR, device.id(), None, payload, now);
+            webhook.send(events::DEVICE_QR, env, &device.webhook());
         }
         Event::Connected(_) => {
             device.live_updates.renew_all();
@@ -497,6 +515,20 @@ async fn handle(
             {
                 tracing::warn!(device = %device.id(), %error, "failed to update archive state");
             }
+            let ts = update
+                .action_timestamp
+                .map_or_else(super::now, |t| t.as_secs());
+            let mut env = events::chat_archive_envelope(
+                &resolver,
+                &update.jid,
+                archived,
+                update.from_full_sync,
+                &device.jid().unwrap_or_default(),
+                ts,
+            )
+            .await;
+            add_session_id(device, &mut env);
+            webhook.send(events::CHAT_ARCHIVE, env, &device.webhook());
         }
         Event::ContactUpdate(update) => {
             let Some(client) = device.client() else {

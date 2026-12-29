@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Request, State},
+    http::StatusCode,
     middleware::Next,
     response::{IntoResponse, Response},
 };
 
-use super::AppState;
-use crate::device::DeviceInstance;
+use super::{AppState, auth::AuthPrincipal};
+use crate::{device::DeviceInstance, error::ApiError};
 
 pub const DEVICE_ID_HEADER: &str = "X-Device-Id";
 
@@ -29,8 +30,40 @@ pub async fn resolve(State(state): State<AppState>, mut req: Request, next: Next
         requested = query_param(req.uri().query(), "device_id").unwrap_or_default();
     }
 
+    let principal = req.extensions().get::<AuthPrincipal>().cloned();
+    if let Some(AuthPrincipal::Device { device_id, .. }) = &principal {
+        let target = if requested.is_empty() {
+            device_id.as_str()
+        } else {
+            requested.as_str()
+        };
+        match state.devices.resolve(target).await {
+            Ok(device) if device.id() == device_id => {
+                req.extensions_mut().insert(Device(device));
+                return next.run(req).await;
+            }
+            Ok(_) => {
+                return ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "FORBIDDEN",
+                    "API key is not authorized for this device",
+                )
+                .into_response();
+            }
+            Err(error) => return error.into_response(),
+        }
+    }
+
     match state.devices.resolve(&requested).await {
         Ok(device) => {
+            if device.has_api_key() {
+                return ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "FORBIDDEN",
+                    "this device requires its Device API key",
+                )
+                .into_response();
+            }
             req.extensions_mut().insert(Device(device));
             next.run(req).await
         }

@@ -101,9 +101,15 @@ pub struct Dispatcher {
     http_insecure: reqwest::Client,
     /// Drops every event, device webhooks included (`ruwa waha`).
     disabled: bool,
+    hub: Option<crate::device::hub::Hub>,
 }
 
 impl Dispatcher {
+    pub fn with_hub(mut self, hub: crate::device::hub::Hub) -> Self {
+        self.hub = Some(hub);
+        self
+    }
+
     pub fn new(mut config: WebhookConfig) -> anyhow::Result<Self> {
         config.max_attempts = config.max_attempts.clamp(1, 20);
         if config.timeout.is_zero() {
@@ -121,6 +127,7 @@ impl Dispatcher {
             http: build(false)?,
             http_insecure: build(true)?,
             disabled: false,
+            hub: None,
         })
     }
 
@@ -234,6 +241,13 @@ impl Dispatcher {
     pub fn send(&self, event: &str, envelope: Map<String, Value>, device: &DeviceWebhook) {
         if self.disabled {
             return;
+        }
+        if let Some(hub) = &self.hub {
+            let device_id = envelope
+                .get("device_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            hub.publish_event(device_id, event, envelope.clone());
         }
         let legs = self.legs(event, &envelope, device);
         if legs.is_empty() {
@@ -393,7 +407,11 @@ pub fn event_allowed(allowed: &[String], event: &str) -> bool {
         .map(|e| e.trim())
         .filter(|e| !e.is_empty())
         .peekable();
-    list.peek().is_none() || list.any(|e| e.eq_ignore_ascii_case(event))
+    if list.peek().is_none() {
+        // GOWA v10.10.0: `device.qr` must be listed explicitly.
+        return !event.eq_ignore_ascii_case(crate::events::DEVICE_QR);
+    }
+    list.any(|e| e.eq_ignore_ascii_case(event))
 }
 
 /// GOWA `MatchesIgnoredJID`: exact match, or suffix match for `@...` patterns.

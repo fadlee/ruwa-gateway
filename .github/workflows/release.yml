@@ -195,7 +195,11 @@ jobs:
   macos:
     name: build darwin (amd64, arm64)
     needs: version
-    runs-on: macos-15
+    # GitHub's arm64 macOS pool (`macos-15`, `macos-26`) frequently hits the
+    # 15-minute runner acquisition timeout under capacity constraints.
+    # `macos-15-intel` uses a separate x86_64 pool and still cross-compiles
+    # both x86_64 and arm64 binaries with the universal Xcode SDK.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -206,7 +210,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-darwin
+          key: release-darwin-${{ runner.arch }}
 
       - name: Build
         run: |
@@ -230,7 +234,9 @@ jobs:
           }
           package amd64 x86_64-apple-darwin x86_64
           package arm64 aarch64-apple-darwin arm64
-          [ "$(target/aarch64-apple-darwin/release/ruwa-gateway version)" = "ruwa-gateway $VERSION" ]
+          host_target="x86_64-apple-darwin"
+          [ "$(uname -m)" = "arm64" ] && host_target="aarch64-apple-darwin"
+          [ "$(target/$host_target/release/ruwa-gateway version)" = "ruwa-gateway $VERSION" ]
 
       - uses: actions/upload-artifact@v4
         with:
@@ -242,7 +248,7 @@ jobs:
 
   docker:
     name: docker image
-    needs: [version, binaries, macos]
+    needs: [version, binaries]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

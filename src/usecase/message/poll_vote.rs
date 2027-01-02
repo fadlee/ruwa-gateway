@@ -131,14 +131,15 @@ pub async fn poll_vote(
     };
     check_options(&poll, &options)?;
     let creator: Option<Jid> = poll.creator_jid.parse().ok();
-    let (Some(creator), false) = (creator, poll.secret.is_empty()) else {
+    let secret = crate::wa::sdk::MessageSecret::try_from(poll.secret.as_slice()).ok();
+    let (Some(creator), Some(secret)) = (creator, secret) else {
         return Err(ApiError::validation(
             "poll secret unavailable for this device",
         ));
     };
     let sent = client
         .polls()
-        .vote_raw(stored_chat, message_id, &creator, &poll.secret, &options)
+        .vote_raw(stored_chat, message_id, &creator, &secret, &options)
         .await
         .map_err(ApiError::internal)?;
     Ok(GenericResponse {

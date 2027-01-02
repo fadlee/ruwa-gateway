@@ -51,6 +51,7 @@ async fn info(State(state): State<AppState>) -> Response {
             "labels": true,
             "ws_events": true,
             "video_note": true,
+            "group_status": true,
             "voip": {
                 "enabled": voip_enabled,
                 "available": voip_enabled,

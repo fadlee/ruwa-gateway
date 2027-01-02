@@ -17,10 +17,17 @@
   - **Tahap 4 selesai** (kode + test + smoke test server lokal dengan akun nyata, lihat Log): observability (`GET /api/server/status|environment`, `POST /api/server/stop`), media (`POST /api/{session}/media/convert/voice|video`), proxy (`POST /api/proxy/info|probe/connect|http|exit-ip|websocket` dan versi per sesi `POST /api/sessions/{session}/proxy/*`), `GET /api/sessions/{session}/timelock|capping`; `me` kini membawa `reachoutTimelock` + `messageCapping`, dan perubahannya menerbitkan ulang WORKING di `session.status` (`data`). Dengan ini seluruh path WAHA di luar scope (Apps, Api Keys, MCP, passkey, screenshot, debug, buttons/list) sudah tercakup.
   - **Tahap 3 selesai** (kode + test; seluruhnya sudah diuji akun nyata, lihat Log): labels (`/api/{session}/labels*`, 7 endpoint), lids (`/api/{session}/lids*`, 4), status (`/api/{session}/status/*`, 6), channels (`/api/{session}/channels*`, 14), events (`POST /api/{session}/events`); webhook `label.upsert|deleted`, `label.chat.added|deleted`, `event.response(.failed)`.
   - **Tahap 2 selesai** (seluruhnya sudah diuji akun nyata, lihat Log): profile (`/api/{session}/profile*`), presence (`POST|GET /api/{session}/presence*`, subscribe), `calls/reject`, contacts (`/api/contacts/*`, `PUT /api/{session}/contacts/{id}`), chatting tambahan (`sendSticker`, `send/link-custom-preview`, `forwardMessage`, `PUT /api/star`, `reply`, `new-message-id`, `sendPollVote`), chats (16 endpoint `/api/{session}/chats*` + deprecated `GET /api/messages`), groups (39 endpoint `/api/{session}/groups*`); event `presence.update`, `call.received|accepted|rejected`, `poll.vote(.failed)`, `group.v2.join|leave|update|participants|participants.join-request|participants.tag`.
-- **whatsapp-rust rev**: upstream `oxidezap/whatsapp-rust` `a69d3e2a907ca4066bf4788d2e19134413541247` (v0.9.0 + perbaikan, sampai #2510); fitur `voip-mlow` + `voip-relay-native`
-- **GOWA acuan**: `v10.11.0` (`ab9753d3eb0f917332937a5ff965eab0880db6c6`, snapshot di `docs/upstream/`); 141 dari 151 operasi kontrak ada; sisanya di luar scope (Chatwoot, passkey, `/call/video`)
+- **whatsapp-rust rev**: upstream `oxidezap/whatsapp-rust` `16bb356caad98d42c33ffa49f9dcd13dbc3fec53` (v0.9.0 + perbaikan sampai #2604); fitur `voip-mlow` + `voip-relay-native`
+- **GOWA acuan**: `v10.12.0` (`5d29c9e6af5ee3b6101a0a736a4504db04f035aa`, snapshot di `docs/upstream/`); 141 dari 151 operasi kontrak ada; sisanya di luar scope (Chatwoot, passkey, `/call/video`)
 
 ## Langkah berikutnya
+
+### 2027-01-02 — Sync GOWA v10.12.0 & upgrade `whatsapp-rust` ke `16bb356c`
+- Upgrade `whatsapp-rust` (`a69d3e2a` → `16bb356c`, +92 commits sampai #2604) dan refresh `src/wa/whatsapp.desc`; penyesuaian tipe baru (`MessageSecret`, `PollOptionHash`, `JpegThumbnail`, `AudioWaveform`, `StreamingSidecar`, `ProfilePictureBytes`, `AppStateSyncOrigin`, `IncomingCall::is_call_ended()`/`terminate_reason()`, `AddressingMode`). MSRV tetap Rust 1.95.
+- Snapshot `docs/upstream/` diperbarui ke GOWA `v10.12.0` (`5d29c9e6`).
+- **Group Status**: flag `group_status: true` di `/app/info`, `as_group_status` di `POST /send/message|image|video` (`group_status_message_v2`, cek `403 GROUP_ADMIN_REQUIRED` pada grup announce-only, mengizinkan `allow_reshare` dan styling teks), `as_group_status` di `POST /message/{id}/revoke`, `is_group_status: true` di webhook `message` + `context_metadata` + `WHATSAPP_IGNORE_STATUS_MEDIA`.
+- **Linked Messages**: `association: { type, parent_id }` di webhook `message` + `context_metadata`, dan `payload.raw.message` mempertahankan wrapper `associatedChildMessage`.
+- Golden test `group_status_matches_doc`, `linked_messages_match_doc`, serta contract test di `tests/http.rs`.
 
 ### 2026-12-31 — Perbaikan runner macOS Release & pre-release `v0.4.0-rc.2`
 - `v0.4.0-rc.1` gagal 3x berturut-turut di job `macos` (`macos-15`, timeout antre 15 menit akibat kapasitas pool macOS arm64 GitHub penuh).

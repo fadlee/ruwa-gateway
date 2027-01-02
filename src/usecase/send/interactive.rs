@@ -371,7 +371,7 @@ fn card_image(
     thumbnail: Option<Vec<u8>>,
 ) -> Option<proto::message::ImageMessage> {
     let mut opts = ImageOptions::default();
-    opts.jpeg_thumbnail = thumbnail;
+    opts.jpeg_thumbnail = thumbnail.map(Into::into);
     let mut message = crate::wa::media::image_message(uploaded, opts);
     let mut image = message.image_message.take()?;
     image.width = Some(width);

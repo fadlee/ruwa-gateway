@@ -63,7 +63,9 @@ pub struct MessageRequest {
     pub duration: Option<i64>,
     pub mentions: Vec<String>,
     pub allow_reshare: bool,
-    /// GOWA v10.6.0 text status styling (`status@broadcast` only): `#RRGGBB`.
+    /// Post as a status of the group in `phone` (GOWA v10.12.0).
+    pub as_group_status: bool,
+    /// GOWA v10.6.0 text status styling (`status@broadcast` or `as_group_status`): `#RRGGBB`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub background_color: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -104,9 +106,9 @@ fn validate_styling(req: &MessageRequest) -> ApiResult<()> {
     if req.background_color.is_empty() && req.text_color.is_empty() && req.font.is_empty() {
         return Ok(());
     }
-    if req.phone.trim() != "status@broadcast" {
+    if req.phone.trim() != "status@broadcast" && !req.as_group_status {
         return Err(ApiError::validation(
-            "text styling requires phone status@broadcast",
+            "text styling requires phone status@broadcast or as_group_status",
         ));
     }
     for color in [&req.background_color, &req.text_color] {
@@ -177,10 +179,88 @@ pub(crate) fn validate_duration(duration: Option<i64>) -> ApiResult<()> {
     }
 }
 
-pub(crate) fn validate_allow_reshare(allow: bool, phone: &str) -> ApiResult<()> {
-    if allow && phone.trim() != "status@broadcast" {
+pub(crate) fn validate_allow_reshare(
+    allow: bool,
+    phone: &str,
+    as_group_status: bool,
+) -> ApiResult<()> {
+    if allow && phone.trim() != "status@broadcast" && !as_group_status {
         return Err(ApiError::validation(
-            "allow_reshare is only supported when phone is status@broadcast",
+            "allow_reshare is only supported when phone is status@broadcast or as_group_status",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_group_status(
+    as_group_status: bool,
+    phone: &str,
+    duration: Option<i64>,
+    reply_message_id: Option<&str>,
+    view_once: bool,
+    as_note: bool,
+) -> ApiResult<()> {
+    if !as_group_status {
+        return Ok(());
+    }
+    if !phone.trim().ends_with("@g.us") {
+        return Err(ApiError::validation("as_group_status requires a group JID"));
+    }
+    if duration.is_some() {
+        return Err(ApiError::validation(
+            "duration cannot be combined with as_group_status",
+        ));
+    }
+    if reply_message_id.is_some_and(|s| !s.trim().is_empty()) {
+        return Err(ApiError::validation(
+            "reply_message_id cannot be combined with as_group_status",
+        ));
+    }
+    if view_once {
+        return Err(ApiError::validation(
+            "view_once cannot be combined with as_group_status",
+        ));
+    }
+    if as_note {
+        return Err(ApiError::validation(
+            "as_note cannot be combined with as_group_status",
+        ));
+    }
+    Ok(())
+}
+
+/// Check that the account can post a status in `group` (`403 GROUP_ADMIN_REQUIRED`
+/// when the group is announce-only and this account is not an admin).
+pub(crate) async fn require_group_status_permission(client: &Client, group: &Jid) -> ApiResult<()> {
+    let meta = client
+        .groups()
+        .fetch_metadata(group)
+        .await
+        .map_err(ApiError::internal)?;
+    if !meta.is_announcement {
+        return Ok(());
+    }
+    let own_pn = client.pn().map(|j| j.to_non_ad().to_string());
+    let own_lid = client.lid().map(|j| j.to_non_ad().to_string());
+    let is_admin = meta.participants.iter().any(|p| {
+        if !(p.is_admin() || p.is_super_admin()) {
+            return false;
+        }
+        let j = p.jid.to_non_ad().to_string();
+        let pn = p.phone_number.as_ref().map(|x| x.to_non_ad().to_string());
+        let lid = p.lid.as_ref().map(|x| x.to_non_ad().to_string());
+        own_pn
+            .as_deref()
+            .is_some_and(|me| j == me || pn.as_deref() == Some(me))
+            || own_lid
+                .as_deref()
+                .is_some_and(|me| j == me || lid.as_deref() == Some(me))
+    });
+    if !is_admin {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "GROUP_ADMIN_REQUIRED",
+            "only admins can post a status in this group",
         ));
     }
     Ok(())
@@ -202,7 +282,15 @@ pub fn validate_message(req: &MessageRequest) -> ApiResult<()> {
     required(&[("phone", &req.phone), ("message", &req.message)])?;
     validate_phone_number(&req.phone)?;
     validate_duration(req.duration)?;
-    validate_allow_reshare(req.allow_reshare, &req.phone)?;
+    validate_group_status(
+        req.as_group_status,
+        &req.phone,
+        req.duration,
+        req.reply_message_id.as_deref(),
+        false,
+        false,
+    )?;
+    validate_allow_reshare(req.allow_reshare, &req.phone, req.as_group_status)?;
     validate_styling(req)?;
     validate_mentions(&req.mentions)
 }
@@ -481,6 +569,9 @@ pub async fn send_text(
     validate_message(&req)?;
     let client = must_login(device)?;
     let recipient = send_recipient(&client, &req.phone, lookup).await?;
+    if req.as_group_status {
+        require_group_status_permission(&client, &recipient).await?;
+    }
 
     let mut ci = proto::ContextInfo::default();
     if req.is_forwarded {
@@ -504,6 +595,9 @@ pub async fn send_text(
         ext.background_argb = status_color(&req.background_color);
         ext.text_argb = status_color(&req.text_color);
         ext.font = status_font(&req.font);
+    }
+    if req.as_group_status {
+        message = msgx::wrap_group_status(message);
     }
     let message_id = deliver(device, &client, &recipient, message, &req.message).await?;
     Ok(SendResponse {
@@ -843,7 +937,7 @@ mod tests {
         r.font = "fb_script".into();
         assert_eq!(
             message(&r).unwrap_err(),
-            "text styling requires phone status@broadcast"
+            "text styling requires phone status@broadcast or as_group_status"
         );
         r.phone = "status@broadcast".into();
         assert!(message(&r).is_ok());

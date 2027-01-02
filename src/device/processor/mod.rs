@@ -522,7 +522,7 @@ async fn handle(
                 &resolver,
                 &update.jid,
                 archived,
-                update.from_full_sync,
+                update.sync_origin.is_full_sync(),
                 &device.jid().unwrap_or_default(),
                 ts_millis,
             )
@@ -827,7 +827,7 @@ async fn incoming_call(
             ..
         } => {
             let mut auto_rejected = false;
-            if media.auto_reject_call && !call.call_ended {
+            if media.auto_reject_call && !call.is_call_ended() {
                 let voip_sdk = client.voip();
                 let reject = voip_sdk.reject_call(call_id, &call.from, call_creator);
                 match tokio::time::timeout(std::time::Duration::from_secs(10), reject).await {
@@ -837,7 +837,7 @@ async fn incoming_call(
                     }
                     Err(_) => tracing::error!(device = %device.id(), "auto-reject call timed out"),
                 }
-            } else if !call.call_ended {
+            } else if !call.is_call_ended() {
                 voip.record_incoming(device.id(), call.clone());
             }
 
@@ -868,8 +868,8 @@ async fn incoming_call(
                 call_id: call_id.clone(),
                 from: call_creator.clone(),
                 auto_rejected,
-                is_call_ended: call.call_ended,
-                terminate_reason: call.terminate_reason.clone().unwrap_or_default(),
+                is_call_ended: call.is_call_ended(),
+                terminate_reason: call.terminate_reason().unwrap_or_default().to_owned(),
                 platform: call.platform.clone().unwrap_or_default(),
                 version: call.version.clone().unwrap_or_default(),
                 group: group_jid.clone(),

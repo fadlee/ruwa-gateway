@@ -176,7 +176,7 @@ pub async fn change_avatar(device: &DeviceInstance, upload: Option<Upload>) -> A
         .map_err(|e| ApiError::internal(format!("failed to decode image: {e}")))?;
     client
         .profile()
-        .set_profile_picture(jpeg)
+        .set_profile_picture(jpeg.into())
         .await
         .map_err(ApiError::internal)?;
     Ok(())

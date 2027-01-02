@@ -624,7 +624,9 @@ fn poll_creation_and_option_hashes() {
     assert_eq!(secret, vec![1; 32]);
 
     let options = vec!["Yes".to_owned(), "No".to_owned()];
-    let no = crate::wa::sdk::wacore::poll::compute_option_hash("No").to_vec();
+    let no = crate::wa::sdk::wacore::poll::compute_option_hash("No")
+        .as_slice()
+        .to_vec();
     assert_eq!(polls::names_for(&options, &[no]), vec!["No"]);
     assert!(polls::names_for(&options, &[vec![0; 32]]).is_empty());
 }
@@ -841,7 +843,7 @@ fn group_update(action: GroupNotificationAction, by: Option<&str>) -> GroupUpdat
     GroupUpdate::builder()
         .group_jid(Jid::from_str("120363000000000001@g.us").unwrap())
         .timestamp(Timestamp::from_secs(1_700_000_000).unwrap())
-        .is_lid_addressing_mode(true)
+        .addressing_mode(crate::wa::sdk::wacore::types::message::AddressingMode::Lid)
         .maybe_participant(by.map(|j| Jid::from_str(j).unwrap()))
         .action(Box::new(action))
         .build()
@@ -2082,7 +2084,9 @@ fn label_edit(
         .label_id("3".into())
         .timestamp(crate::wa::sdk::wacore::time::from_millis(0).unwrap())
         .action(Box::new(action))
-        .from_full_sync(full_sync)
+        .sync_origin(
+            crate::wa::sdk::wacore::types::events::AppStateSyncOrigin::from_full_sync(full_sync),
+        )
         .build()
 }
 
@@ -2118,7 +2122,7 @@ fn golden_label_chat_added_and_deleted() {
             .chat_jid(Jid::from_str("111:2@s.whatsapp.net").unwrap())
             .timestamp(crate::wa::sdk::wacore::time::from_millis(0).unwrap())
             .action(Box::new(action))
-            .from_full_sync(false)
+            .sync_origin(crate::wa::sdk::wacore::types::events::AppStateSyncOrigin::Incremental)
             .build();
         let (event, payload) = super::labels::association_event(&update).unwrap();
         assert_eq!(event, name);
@@ -2197,7 +2201,7 @@ fn event_response_decrypts_with_stored_secret() {
     use crate::wa::sdk::wacore::event::{
         decrypt_event_response_with_secret, encrypt_event_response_with_secret,
     };
-    let secret = [7u8; 32];
+    let secret = crate::wa::sdk::MessageSecret::from_bytes([7u8; 32]);
     let mut response = proto::message::EventResponseMessage::default();
     response.response = Some(proto::message::event_response_message::EventResponseType::MAYBE);
     response.extra_guest_count = Some(2);
@@ -2465,6 +2469,7 @@ async fn rsvp_opens_with_kept_event_and_alias_forms() {
     let mut response = proto::message::EventResponseMessage::default();
     response.response = Some(proto::message::event_response_message::EventResponseType::GOING);
     response.timestamp_ms = Some(1_700_000_000_000);
+    let secret = crate::wa::sdk::MessageSecret::try_from(secret.as_slice()).unwrap();
     let (payload, iv) = encrypt_event_response_with_secret(
         &response,
         &secret,

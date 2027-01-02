@@ -293,33 +293,86 @@ pub async fn react(
     })
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct RevokeRequest {
+    pub phone: String,
+    /// Revoke a group status when the message may no longer be in chat storage (GOWA v10.12.0).
+    pub as_group_status: bool,
+}
+
+fn stored_is_group_status(msg: Option<&crate::storage::chat::Message>) -> bool {
+    msg.and_then(|m| serde_json::from_str::<serde_json::Value>(&m.context_metadata).ok())
+        .and_then(|v| v.get("is_group_status").and_then(|b| b.as_bool()))
+        .unwrap_or(false)
+}
+
 /// GOWA `RevokeMessage`: a stored incoming message is revoked as group
 /// admin; anything else as its sender. The stored copy is then deleted.
 pub async fn revoke(
     device: &DeviceInstance,
     message_id: &str,
-    mut req: PhoneRequest,
+    mut req: RevokeRequest,
 ) -> ApiResult<GenericResponse> {
     req.phone = jid::sanitize_phone(&req.phone);
     require(&[("message_id", message_id), ("phone", &req.phone)])?;
+    if req.as_group_status && !req.phone.ends_with("@g.us") {
+        return Err(ApiError::validation("as_group_status requires a group JID"));
+    }
     let (client, chat) = target(device, &req.phone).await?;
     let message = stored(device, &chat, message_id).await.unwrap_or_else(|e| {
         tracing::warn!(id = message_id, error = %e.message, "revoke lookup failed, assuming self-revoke");
         None
     });
+    let is_group_status = match message.as_ref() {
+        Some(m) => stored_is_group_status(Some(m)),
+        None => req.as_group_status,
+    };
     let kind = match incoming_sender(message.as_ref()) {
         Some(sender) => RevokeType::Admin {
             original_sender: to_pn(&client, sender).await,
         },
         None => RevokeType::Sender,
     };
-    let sent = client
-        .revoke_message_raw(chat.clone(), message_id, kind)
-        .await
-        .map_err(super::send::send_error)?;
+    let sent_id = if is_group_status {
+        let mut key = proto::MessageKey::default();
+        key.remote_jid = Some(chat.to_string());
+        key.id = Some(message_id.to_owned());
+        match &kind {
+            RevokeType::Sender => {
+                key.from_me = Some(true);
+            }
+            RevokeType::Admin { original_sender } => {
+                key.from_me = Some(false);
+                key.participant = Some(original_sender.to_string());
+            }
+            _ => {
+                key.from_me = Some(true);
+            }
+        }
+        let mut pm = proto::message::ProtocolMessage::default();
+        pm.key = crate::wa::sdk::protobuf::MessageField::some(key);
+        pm.r#type = Some(proto::message::protocol_message::Type::Revoke);
+        let mut inner = proto::Message::default();
+        inner.protocol_message = crate::wa::sdk::protobuf::MessageField::some(pm);
+        let wrapped = crate::wa::message::wrap_group_status(inner);
+        client
+            .send_message(chat.clone(), wrapped)
+            .await
+            .map_err(super::send::send_error)?
+            .message_id
+            .to_string()
+    } else {
+        client
+            .revoke_message_raw(chat.clone(), message_id, kind)
+            .await
+            .map_err(super::send::send_error)?
+            .message_id
+            .to_string()
+    };
     delete_stored(device, &chat, message_id).await?;
     Ok(GenericResponse {
-        message_id: sent.message_id.to_string(),
+        message_id: sent_id,
         status: format!(
             "Revoke success {} (server timestamp: {})",
             req.phone,

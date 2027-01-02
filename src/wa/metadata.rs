@@ -159,6 +159,51 @@ pub fn media(msg: &wa::Message) -> Option<Fields> {
     non_empty(v)
 }
 
+fn message_association(msg: &wa::Message) -> Option<&wa::MessageAssociation> {
+    let sent = msg
+        .device_sent_message
+        .as_option()
+        .and_then(|m| m.message.as_option());
+    let child = msg
+        .associated_child_message
+        .as_option()
+        .and_then(|m| m.message.as_option());
+    let base = message::unwrap(msg);
+    [Some(msg), sent, child, Some(base)]
+        .into_iter()
+        .flatten()
+        .find_map(|m| {
+            m.message_context_info
+                .as_option()?
+                .message_association
+                .as_option()
+        })
+}
+
+/// Linked message association `{ "type", "parent_id" }` (GOWA v10.12.0).
+/// Omitted when WhatsApp sends no parent message ID.
+pub fn association(msg: &wa::Message) -> Option<Fields> {
+    let base = message::unwrap(msg);
+    if base.album_message.is_set() {
+        return None;
+    }
+    let assoc = message_association(msg)?;
+    let parent_id = assoc
+        .parent_message_key
+        .as_option()?
+        .id
+        .as_deref()
+        .filter(|id| !id.is_empty())?;
+    let kind = assoc
+        .association_type
+        .map(|t| t.proto_name().to_ascii_lowercase())
+        .unwrap_or_else(|| "unknown".into());
+    let mut v = Fields::new();
+    v.insert("type".into(), kind.into());
+    v.insert("parent_id".into(), parent_id.into());
+    Some(v)
+}
+
 /// The id of the album header an album item belongs to. The association sits
 /// next to the wrappers, not inside them.
 pub fn album_id(msg: &wa::Message) -> Option<String> {
@@ -167,22 +212,10 @@ pub fn album_id(msg: &wa::Message) -> Option<String> {
     if base.album_message.is_set() {
         return None;
     }
-    let sent = msg
-        .device_sent_message
-        .as_option()
-        .and_then(|m| m.message.as_option());
-    let association = [Some(msg), sent, Some(base)]
-        .into_iter()
-        .flatten()
-        .find_map(|m| {
-            m.message_context_info
-                .as_option()?
-                .message_association
-                .as_option()
-        })?;
-    if association.association_type != Some(AssociationType::MediaAlbum) {
+    let assoc = message_association(msg)?;
+    if assoc.association_type != Some(AssociationType::MediaAlbum) {
         return None;
     }
-    let id = association.parent_message_key.as_option()?.id.clone()?;
+    let id = assoc.parent_message_key.as_option()?.id.clone()?;
     (!id.is_empty()).then_some(id)
 }

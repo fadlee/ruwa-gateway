@@ -1341,7 +1341,9 @@ mod polls {
     }
 
     fn hash(name: &str) -> Vec<u8> {
-        crate::wa::sdk::wacore::poll::compute_option_hash(name).to_vec()
+        crate::wa::sdk::wacore::poll::compute_option_hash(name)
+            .as_slice()
+            .to_vec()
     }
 
     async fn payload(r: &PollResolver, id: &str, message: proto::Message) -> Value {
@@ -1873,7 +1875,13 @@ mod metadata {
         item.message_context_info = MessageField::some(associated(AssociationType::MediaAlbum));
         let m = media_msg("3EB0F1E2D3C4B5A6F7E8", "2023-10-15T11:42:01Z", item.clone());
         let r = saving("statics/media/1752405121-image.jpeg");
-        let actual = message_envelope(&r, &m, device).await;
+        let mut actual = message_envelope(&r, &m, device).await;
+        // GOWA v10.12.0 emits both `album_id` and `association` on album items,
+        // while the older Media Album doc example only shows `album_id`.
+        assert_eq!(
+            take(&mut actual, "association"),
+            json!({ "type": "media_album", "parent_id": "3EB0A1B2C3D4E5F6A7B8" })
+        );
         assert_matches_doc(&actual, &doc_example_n("Media Album", 1));
 
         // The association can sit outside a wrapper.
@@ -2136,4 +2144,99 @@ fn device_qr_matches_doc() {
         json!({ "status": "timeout", "sequence": 1798185600008i64 })
     );
     assert!(next_device_sequence() < next_device_sequence());
+}
+
+#[tokio::test]
+async fn group_status_matches_doc() {
+    let inner = msgx::conversation("Today's highlight");
+    let wrapped = msgx::wrap_group_status(inner);
+    assert!(msgx::is_group_status(&wrapped));
+    assert_eq!(
+        msgx::context_metadata(&wrapped),
+        r#"{"is_group_status":true}"#
+    );
+
+    let m = IncomingMessage {
+        id: "3EB0C127D7BACC83D6C3".into(),
+        chat: jid("120363402106123456@g.us"),
+        sender: jid("628123456789@s.whatsapp.net"),
+        push_name: "John Doe".into(),
+        timestamp: secs("2027-01-01T11:40:00Z"),
+        message: std::sync::Arc::new(wrapped),
+        ..incoming(
+            "x",
+            "1@s.whatsapp.net",
+            "1@s.whatsapp.net",
+            "",
+            "2027-01-01T11:40:00Z",
+            proto::Message::default(),
+        )
+    };
+    let actual = message_envelope(&FakeResolver::new(&[]), &m, "628987654321@s.whatsapp.net").await;
+    assert_matches_doc(&actual, &doc_example("Group Status"));
+
+    // WHATSAPP_IGNORE_STATUS_MEDIA=true skips downloading media on group status.
+    let mut r = saving("statics/media/nope.jpg");
+    r.ignore_status_media = true;
+    let status_img = msgx::wrap_group_status(image(Some("hi")));
+    let m_img = IncomingMessage {
+        message: std::sync::Arc::new(status_img),
+        ..m
+    };
+    let (_, payload) = message_payload(&r, &m_img).await;
+    assert_eq!(payload["is_group_status"], true);
+    assert!(payload["image"].is_object());
+}
+
+#[tokio::test]
+async fn linked_messages_match_doc() {
+    let mut vid = proto::message::VideoMessage::default();
+    vid.url = Some("https://mmg.whatsapp.net/...".into());
+    let inner = field(|m, v| m.video_message = MessageField::some(v), vid);
+
+    let mut parent_key = proto::MessageKey::default();
+    parent_key.id = Some("3EB0A9B8C7D6E5F4A3B2".into());
+    let mut assoc = proto::MessageAssociation::default();
+    assoc.association_type = Some(proto::message_association::AssociationType::MotionPhoto);
+    assoc.parent_message_key = MessageField::some(parent_key);
+    let mut mci = proto::MessageContextInfo::default();
+    mci.message_association = MessageField::some(assoc);
+
+    let mut fpm = proto::message::FutureProofMessage::default();
+    fpm.message = MessageField::some(inner);
+    let mut msg = proto::Message::default();
+    msg.associated_child_message = MessageField::some(fpm);
+    msg.message_context_info = MessageField::some(mci);
+
+    assert_eq!(
+        serde_json::from_str::<Value>(&msgx::context_metadata(&msg)).unwrap(),
+        json!({"association": {"type": "motion_photo", "parent_id": "3EB0A9B8C7D6E5F4A3B2"}})
+    );
+    // `payload.raw.message` preserves the `associatedChildMessage` envelope.
+    let raw = crate::wa::raw::message_json(&msg).unwrap();
+    assert!(raw.get("associatedChildMessage").is_some());
+
+    let m = IncomingMessage {
+        id: "3EB0D4C3B2A1F0E9D8C7".into(),
+        chat: jid("120363012345678901@g.us"),
+        sender: jid("628123456789@s.whatsapp.net"),
+        push_name: "John Doe".into(),
+        timestamp: secs("2023-10-15T11:42:02Z"),
+        message: std::sync::Arc::new(msg),
+        ..incoming(
+            "x",
+            "1@s.whatsapp.net",
+            "1@s.whatsapp.net",
+            "",
+            "2023-10-15T11:42:02Z",
+            proto::Message::default(),
+        )
+    };
+    let actual = message_envelope(
+        &saving("statics/media/1752405122-video.mp4"),
+        &m,
+        "628987654321@s.whatsapp.net",
+    )
+    .await;
+    assert_matches_doc(&actual, &doc_example("Linked Messages"));
 }

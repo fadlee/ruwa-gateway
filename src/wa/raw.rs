@@ -32,7 +32,7 @@ static MESSAGE: LazyLock<Option<MessageDescriptor>> = LazyLock::new(|| {
 /// base64, 64-bit integers as strings, enums by name), without group
 /// sender-key distributions. `None` when it cannot be converted.
 pub fn message_json(message: &proto::Message) -> Option<Value> {
-    let mut msg = msgx::unwrap(message).clone();
+    let mut msg = msgx::strip_outer_for_raw(message).clone();
     msg.sender_key_distribution_message = Default::default();
     msg.fast_ratchet_key_sender_key_distribution_message = Default::default();
     let descriptor = MESSAGE.as_ref()?.clone();

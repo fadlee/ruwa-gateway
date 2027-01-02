@@ -43,14 +43,14 @@ impl From<UploadResponse> for Uploaded {
         Self {
             url: u.url,
             direct_path: u.direct_path,
-            file_sha256: u.file_sha256.to_vec(),
+            file_sha256: u.file_sha256.as_bytes().to_vec(),
             file_length: u.file_length,
             encryption: Some(Encryption {
-                media_key: u.media_key.to_vec(),
-                file_enc_sha256: u.file_enc_sha256.to_vec(),
+                media_key: u.media_key.as_bytes().to_vec(),
+                file_enc_sha256: u.file_enc_sha256.as_bytes().to_vec(),
                 media_key_timestamp: u.media_key_timestamp,
             }),
-            streaming_sidecar: u.streaming_sidecar,
+            streaming_sidecar: u.streaming_sidecar.map(|s| s.into_vec()),
             handle: None,
         }
     }
@@ -82,7 +82,7 @@ pub fn image_message(u: &Uploaded, opts: ImageOptions) -> proto::Message {
     cdn_fields!(m, u);
     m.mimetype = Some(opts.mimetype.unwrap_or_else(|| "image/jpeg".into()));
     m.caption = opts.caption;
-    m.jpeg_thumbnail = opts.jpeg_thumbnail;
+    m.jpeg_thumbnail = opts.jpeg_thumbnail.map(|t| t.into_vec());
     m.context_info = context(opts.context_info);
     let mut msg = proto::Message::default();
     msg.image_message = MessageField::some(m);
@@ -96,7 +96,7 @@ pub fn video_message(u: &Uploaded, opts: VideoOptions) -> proto::Message {
     m.streaming_sidecar = u.streaming_sidecar.clone();
     m.mimetype = Some(opts.mimetype.unwrap_or_else(|| "video/mp4".into()));
     m.caption = opts.caption;
-    m.jpeg_thumbnail = opts.jpeg_thumbnail;
+    m.jpeg_thumbnail = opts.jpeg_thumbnail.map(|t| t.into_vec());
     m.seconds = opts.duration_seconds;
     m.gif_playback = opts.gif_playback;
     m.context_info = context(opts.context_info);
@@ -117,7 +117,7 @@ pub fn document_message(u: &Uploaded, opts: DocumentOptions) -> proto::Message {
     m.title = opts.title;
     m.caption = opts.caption;
     m.page_count = opts.page_count;
-    m.jpeg_thumbnail = opts.jpeg_thumbnail;
+    m.jpeg_thumbnail = opts.jpeg_thumbnail.map(|t| t.into_vec());
     m.context_info = context(opts.context_info);
     let mut msg = proto::Message::default();
     msg.document_message = MessageField::some(m);
@@ -135,7 +135,7 @@ pub fn audio_message(u: &Uploaded, opts: AudioOptions) -> proto::Message {
     );
     m.seconds = opts.duration_seconds;
     m.ptt = opts.ptt;
-    m.waveform = opts.waveform;
+    m.waveform = opts.waveform.map(|w| w.into_vec());
     m.context_info = context(opts.context_info);
     let mut msg = proto::Message::default();
     msg.audio_message = MessageField::some(m);

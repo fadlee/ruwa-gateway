@@ -10,6 +10,95 @@ pub fn unwrap(msg: &wa::Message) -> &wa::Message {
     msg.get_base_message()
 }
 
+/// Whether `msg` is wrapped in `group_status_message` or `group_status_message_v2`
+/// (GOWA v10.12.0 Group Status).
+pub fn is_group_status(mut msg: &wa::Message) -> bool {
+    for _ in 0..8 {
+        if msg.group_status_message.is_set() || msg.group_status_message_v2.is_set() {
+            return true;
+        }
+        let next = msg
+            .device_sent_message
+            .as_option()
+            .and_then(|m| m.message.as_option())
+            .or_else(|| {
+                msg.ephemeral_message
+                    .as_option()
+                    .and_then(|m| m.message.as_option())
+            })
+            .or_else(|| {
+                msg.view_once_message
+                    .as_option()
+                    .and_then(|m| m.message.as_option())
+            })
+            .or_else(|| {
+                msg.view_once_message_v2
+                    .as_option()
+                    .and_then(|m| m.message.as_option())
+            })
+            .or_else(|| {
+                msg.view_once_message_v2_extension
+                    .as_option()
+                    .and_then(|m| m.message.as_option())
+            })
+            .or_else(|| {
+                msg.associated_child_message
+                    .as_option()
+                    .and_then(|m| m.message.as_option())
+            });
+        match next {
+            Some(inner) => msg = inner,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// Wrap `inner` in `group_status_message_v2` for `as_group_status: true` (GOWA v10.12.0).
+pub fn wrap_group_status(inner: wa::Message) -> wa::Message {
+    let mut fpm = wa::message::FutureProofMessage::default();
+    fpm.message = whatsapp_rust::protobuf::MessageField::some(inner);
+    let mut msg = wa::Message::default();
+    msg.group_status_message_v2 = whatsapp_rust::protobuf::MessageField::some(fpm);
+    msg
+}
+
+/// Strip device-sent, ephemeral, and view-once wrappers for `payload.raw.message`
+/// while preserving `associatedChildMessage` (GOWA v10.12.0).
+pub fn strip_outer_for_raw(mut msg: &wa::Message) -> &wa::Message {
+    for _ in 0..8 {
+        let next = msg
+            .device_sent_message
+            .as_option()
+            .and_then(|m| m.message.as_option())
+            .or_else(|| {
+                msg.ephemeral_message
+                    .as_option()
+                    .and_then(|m| m.message.as_option())
+            })
+            .or_else(|| {
+                msg.view_once_message
+                    .as_option()
+                    .and_then(|m| m.message.as_option())
+            })
+            .or_else(|| {
+                msg.view_once_message_v2
+                    .as_option()
+                    .and_then(|m| m.message.as_option())
+            })
+            .or_else(|| {
+                msg.view_once_message_v2_extension
+                    .as_option()
+                    .and_then(|m| m.message.as_option())
+            });
+        match next {
+            Some(inner) => msg = inner,
+            None => break,
+        }
+    }
+    msg
+}
+
 /// Text body: `conversation` or `extendedTextMessage.text` (GOWA `BuildEventMessage`).
 pub fn text(msg: &wa::Message) -> Option<&str> {
     let base = unwrap(msg);
@@ -321,20 +410,30 @@ pub fn media_info(msg: &wa::Message) -> Option<MediaInfo> {
     None
 }
 
-/// GOWA `ExtractContextMetadata`: `{"replied_to_id","replied_to_sender"?}`
-/// JSON, or empty when the message is not a reply.
+/// GOWA `ExtractContextMetadata`: JSON containing `replied_to_id` (and
+/// `replied_to_sender`), `is_group_status: true`, and/or `association`,
+/// or empty when none apply (v10.12.0).
 pub fn context_metadata(msg: &wa::Message) -> String {
-    let Some(ci) = context_info(msg) else {
-        return String::new();
-    };
-    let Some(id) = ci.stanza_id.as_deref().filter(|s| !s.is_empty()) else {
-        return String::new();
-    };
-    let mut v = serde_json::json!({ "replied_to_id": id });
-    if let Some(p) = ci.participant.as_deref().filter(|p| !p.is_empty()) {
-        v["replied_to_sender"] = p.into();
+    let mut v = serde_json::Map::new();
+    if let Some(ci) = context_info(msg)
+        && let Some(id) = ci.stanza_id.as_deref().filter(|s| !s.is_empty())
+    {
+        v.insert("replied_to_id".into(), id.into());
+        if let Some(p) = ci.participant.as_deref().filter(|p| !p.is_empty()) {
+            v.insert("replied_to_sender".into(), p.into());
+        }
     }
-    v.to_string()
+    if is_group_status(msg) {
+        v.insert("is_group_status".into(), true.into());
+    }
+    if let Some(assoc) = super::metadata::association(msg) {
+        v.insert("association".into(), serde_json::Value::Object(assoc));
+    }
+    if v.is_empty() {
+        String::new()
+    } else {
+        serde_json::Value::Object(v).to_string()
+    }
 }
 
 /// GOWA `ExtractEphemeralExpiration`: the context timer, else a protocol

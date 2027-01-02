@@ -93,7 +93,7 @@ pub fn next_id(labels: &[ChatLabel]) -> String {
 /// `LabelEdit` → `label.upsert` or `label.deleted` (GOWS `eventToLabelDTO`);
 /// `None` during a full sync, as GOWS `exclude(isFromFullSync)`.
 pub fn edit_event(update: &LabelEditUpdate) -> Option<(&'static str, Value)> {
-    if update.from_full_sync {
+    if update.sync_origin.is_full_sync() {
         return None;
     }
     let a = &update.action;
@@ -117,7 +117,7 @@ pub fn edit_event(update: &LabelEditUpdate) -> Option<(&'static str, Value)> {
 /// `LabelAssociationChat` → `label.chat.added` / `label.chat.deleted`
 /// (GOWS `eventToLabelChatAssociationDTO`: `label` is always `null`).
 pub fn association_event(update: &LabelAssociationUpdate) -> Option<(&'static str, Value)> {
-    if update.from_full_sync {
+    if update.sync_origin.is_full_sync() {
         return None;
     }
     let event = if update.action.labeled == Some(true) {

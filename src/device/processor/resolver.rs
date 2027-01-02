@@ -170,19 +170,20 @@ impl Resolver for ClientResolver {
             enc_payload,
             enc_iv,
         };
+        let secret = crate::wa::sdk::MessageSecret::try_from(poll.secret.as_slice()).ok()?;
         match self
             .client
             .polls()
             .decrypt_vote_raw(
                 ciphertext,
-                &poll.secret,
+                &secret,
                 &poll.poll_message_id,
                 &creator,
                 &vote.sender,
             )
             .await
         {
-            Ok(hashes) => Some(hashes),
+            Ok(hashes) => Some(hashes.into_iter().map(|h| h.as_slice().to_vec()).collect()),
             Err(error) => {
                 tracing::warn!(id = %vote.id, poll_id = %poll.poll_message_id, %error, "failed to decrypt poll vote");
                 None
@@ -206,11 +207,12 @@ impl Resolver for ClientResolver {
             T::POLL_ADD_OPTION => SecretEncKind::PollAddOption,
             _ => return None,
         };
+        let secret = crate::wa::sdk::MessageSecret::try_from(poll.secret.as_slice()).ok()?;
         let creator_alt = self.alternate(&creator).await;
         match decrypt_secret_encrypted_with_fallback(
             envelope.enc_payload.as_deref()?,
             envelope.enc_iv.as_deref()?,
-            &poll.secret,
+            &secret,
             kind,
             &poll.poll_message_id,
             &creator,

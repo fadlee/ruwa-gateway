@@ -6,8 +6,9 @@ use std::path::Path;
 use serde::Deserialize;
 
 use super::{
-    SendResponse, base_context, deliver_media, merge_reply, must_login, required, resolve_mentions,
-    send_recipient, server_time, validate_allow_reshare, validate_duration, validate_mentions,
+    SendResponse, base_context, deliver_media, merge_reply, must_login,
+    require_group_status_permission, required, resolve_mentions, send_recipient, server_time,
+    validate_allow_reshare, validate_duration, validate_group_status, validate_mentions,
     validate_phone_number,
 };
 use crate::{
@@ -48,6 +49,7 @@ pub struct ImageRequest {
     pub compress: bool,
     pub hd: bool,
     pub allow_reshare: bool,
+    pub as_group_status: bool,
 }
 
 impl Default for ImageRequest {
@@ -64,6 +66,7 @@ impl Default for ImageRequest {
             compress: true,
             hd: false,
             allow_reshare: false,
+            as_group_status: false,
         }
     }
 }
@@ -96,6 +99,7 @@ pub struct VideoRequest {
     pub as_note: bool,
     pub video_url: Option<String>,
     pub allow_reshare: bool,
+    pub as_group_status: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
@@ -294,7 +298,7 @@ pub(crate) async fn image_message(
         let mut o = ImageOptions::default();
         o.caption = Some(caption.to_owned());
         o.mimetype = Some(mime);
-        o.jpeg_thumbnail = thumbnail;
+        o.jpeg_thumbnail = thumbnail.map(Into::into);
         o.context_info = boxed(ci);
         o
     });
@@ -349,7 +353,7 @@ pub(crate) async fn video_message(
         let mut o = VideoOptions::default();
         o.caption = Some(opts.caption.to_owned());
         o.mimetype = Some(mime);
-        o.jpeg_thumbnail = Some(thumbnail);
+        o.jpeg_thumbnail = Some(thumbnail.into());
         o.duration_seconds = (seconds > 0).then_some(seconds);
         o.gif_playback = Some(opts.gif_playback);
         o.context_info = boxed(ci);
@@ -394,7 +398,7 @@ pub(crate) async fn audio_message(
         o.mimetype = Some(mime);
         o.duration_seconds = Some(seconds);
         o.ptt = Some(ptt);
-        o.waveform = waveform;
+        o.waveform = waveform.map(Into::into);
         o.context_info = boxed(ci);
         o
     });
@@ -428,10 +432,21 @@ pub async fn send_image(
         ));
     }
     validate_duration(req.duration)?;
-    validate_allow_reshare(req.allow_reshare, &req.phone)?;
+    validate_group_status(
+        req.as_group_status,
+        &req.phone,
+        req.duration,
+        req.reply_message_id.as_deref(),
+        req.view_once,
+        false,
+    )?;
+    validate_allow_reshare(req.allow_reshare, &req.phone, req.as_group_status)?;
     validate_mentions(&req.mentions)?;
 
     let (client, recipient) = prologue(device, &req.phone, settings).await?;
+    if req.as_group_status {
+        require_group_status_permission(&client, &recipient).await?;
+    }
     let raw = source(
         file,
         req.image_url.as_deref(),
@@ -458,6 +473,9 @@ pub async fn send_image(
     let mut built = image_message(&client, &recipient, prepared, &req.caption, ci).await?;
     if let Some(img) = built.message.image_message.as_option_mut() {
         img.view_once = Some(req.view_once);
+    }
+    if req.as_group_status {
+        built.message = wa::message::wrap_group_status(built.message);
     }
 
     let label = if req.caption.is_empty() {
@@ -542,7 +560,7 @@ pub async fn send_file(
         o.file_name = Some(raw.filename.clone());
         o.title = Some(raw.filename.clone());
         o.caption = Some(req.caption.clone());
-        o.jpeg_thumbnail = thumbnail;
+        o.jpeg_thumbnail = thumbnail.map(Into::into);
         o.context_info = boxed(ci);
         o
     });
@@ -616,7 +634,15 @@ pub async fn send_video(
         }
     }
     validate_duration(req.duration)?;
-    validate_allow_reshare(req.allow_reshare, &req.phone)?;
+    validate_group_status(
+        req.as_group_status,
+        &req.phone,
+        req.duration,
+        req.reply_message_id.as_deref(),
+        req.view_once,
+        req.as_note,
+    )?;
+    validate_allow_reshare(req.allow_reshare, &req.phone, req.as_group_status)?;
     validate_mentions(&req.mentions)?;
     if req.as_note {
         if !req.caption.is_empty() {
@@ -642,6 +668,9 @@ pub async fn send_video(
     }
 
     let (client, recipient) = prologue(device, &req.phone, settings).await?;
+    if req.as_group_status {
+        require_group_status_permission(&client, &recipient).await?;
+    }
     let raw = source(
         file,
         req.video_url.as_deref(),
@@ -683,6 +712,9 @@ pub async fn send_video(
         && let Some(v) = built.message.video_message.take()
     {
         built.message.ptv_message = crate::wa::sdk::protobuf::MessageField::some(v);
+    }
+    if req.as_group_status {
+        built.message = wa::message::wrap_group_status(built.message);
     }
     let label = if req.caption.is_empty() {
         "🎥 Video"

@@ -151,6 +151,13 @@ Acuan: release notes `v10.9.0`â€“`v10.11.0` + diff `docs/upstream/` `v10.8.0` â†
 - [x] Golden test (`chat.archive`, `device.qr`, `call.offer` ended, `group_invite_message`, native-flow `params`) & contract test HTTP/WebSocket lengkap
 - Di luar scope: Chatwoot per-device `sign_msg`/`sign_delimiter`, MCP OAuth, Passkey, `/call/video`, CLI installer/doctor
 
+## GOWA v10.12.0 & SDK Upgrade
+
+- [x] Snapshot `docs/upstream/` diperbarui ke `v10.12.0` (`5d29c9e6`) & `whatsapp-rust` naik ke `16bb356c` (+ refresh `src/wa/whatsapp.desc`)
+- [x] Group Status: flag `group_status: true` di `/app/info`, `as_group_status` pada `POST /send/message|image|video` (`GROUP_ADMIN_REQUIRED` 403 untuk grup announce-only) & `POST /message/{id}/revoke`, `is_group_status` pada webhook `message` + `context_metadata` + `WHATSAPP_IGNORE_STATUS_MEDIA`
+- [x] Linked Messages: `association: { type, parent_id }` pada webhook `message` + `context_metadata`, dan `payload.raw.message` mempertahankan wrapper `associatedChildMessage`
+- [x] Golden test (`Group Status`, `Linked Messages`) & HTTP contract test
+
 ## Mode WAHA (`ruwa waha`)
 
 Kontrak: `docs/upstream/waha/` (WAHA `2026.11.1`). Satu mode per proses; storage sama dengan `rest`.

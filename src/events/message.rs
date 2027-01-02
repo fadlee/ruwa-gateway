@@ -159,12 +159,18 @@ pub async fn message_payload<R: Resolver>(
     if msgx::is_forwarded(&m.message) {
         p.insert("forwarded".into(), true.into());
     }
-    let download = r.auto_download() && !(r.ignore_status_media() && is_status(&m.chat));
+    let group_status = msgx::is_group_status(&m.message);
+    if group_status {
+        p.insert("is_group_status".into(), true.into());
+    }
+    let download =
+        r.auto_download() && !(r.ignore_status_media() && (is_status(&m.chat) || group_status));
     media_fields(r, download, msg, &mut p).await;
     other_types(msg, &mut p);
     business_types(msg, &mut p);
     insert_some(&mut p, "referral", metadata::referral(msg));
     insert_some(&mut p, "album_id", metadata::album_id(&m.message));
+    insert_some(&mut p, "association", metadata::association(&m.message));
     insert_some(&mut p, "media_info", metadata::media(msg));
     if let Some(ci) = msgx::context_info(msg) {
         insert_some(&mut p, "conversion", metadata::conversion(ci));

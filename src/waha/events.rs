@@ -235,7 +235,7 @@ fn on_call(
             group_jid,
             ..
         } => {
-            if call.call_ended {
+            if call.is_call_ended() {
                 return;
             }
             (

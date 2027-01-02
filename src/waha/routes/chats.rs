@@ -632,8 +632,9 @@ async fn delete_message(
     let res = revoke(
         &session.device,
         &key.id,
-        PhoneRequest {
+        crate::usecase::message::RevokeRequest {
             phone: ids::to_jid(&chat_id),
+            as_group_status: false,
         },
     )
     .await?;

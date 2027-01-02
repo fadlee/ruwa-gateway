@@ -58,7 +58,7 @@ async fn react(
 async fn revoke(
     Extension(Device(device)): Extension<Device>,
     Path(id): Path<String>,
-    Body(req): Body<PhoneRequest>,
+    Body(req): Body<message::RevokeRequest>,
 ) -> ApiResult<Response> {
     Ok(ok(message::revoke(&device, &id, req).await?))
 }

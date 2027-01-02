@@ -2973,7 +2973,7 @@ async fn link_preview_and_status_styling_validate_then_need_login() {
         (
             "/send/message",
             r##"{"phone":"628123456789","message":"hi","background_color":"#000000"}"##,
-            "text styling requires phone status@broadcast",
+            "text styling requires phone status@broadcast or as_group_status",
         ),
         (
             "/send/message",
@@ -3832,4 +3832,62 @@ async fn v10_10_and_v10_11_user_and_send_contracts() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["code"], "DEVICE_NOT_READY");
+
+    // GOWA v10.12.0: `group_status` flag in `/app/info`, `as_group_status` validation on send & revoke.
+    let (status, info) = call(&h.app, get("/app/info")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["results"]["group_status"], true);
+
+    for (path, payload) in [
+        (
+            "/send/message",
+            r#"{"phone":"628123456789","message":"hi","as_group_status":true}"#,
+        ),
+        (
+            "/send/message",
+            r#"{"phone":"120363000@g.us","message":"hi","as_group_status":true,"duration":86400}"#,
+        ),
+        (
+            "/send/message",
+            r#"{"phone":"120363000@g.us","message":"hi","as_group_status":true,"reply_message_id":"m1"}"#,
+        ),
+        (
+            "/send/image",
+            r#"{"phone":"120363000@g.us","image_url":"https://x.y/a.jpg","as_group_status":true,"view_once":true}"#,
+        ),
+        (
+            "/send/video",
+            r#"{"phone":"120363000@g.us","video_url":"https://x.y/v.mp4","as_group_status":true,"as_note":true}"#,
+        ),
+        (
+            "/message/m1/revoke",
+            r#"{"phone":"628123456789","as_group_status":true}"#,
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(path, payload)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {payload}");
+        assert_eq!(body["code"], "VALIDATION_ERROR", "{path} {payload}");
+    }
+    for (path, payload) in [
+        (
+            "/send/message",
+            r##"{"phone":"120363000@g.us","message":"hi","as_group_status":true,"allow_reshare":true,"background_color":"#112233","text_color":"#ffffff","font":"FB_SCRIPT"}"##,
+        ),
+        (
+            "/send/image",
+            r#"{"phone":"120363000@g.us","image_url":"https://x.y/a.jpg","as_group_status":true,"allow_reshare":true}"#,
+        ),
+        (
+            "/send/video",
+            r#"{"phone":"120363000@g.us","video_url":"https://x.y/v.mp4","as_group_status":true,"allow_reshare":true}"#,
+        ),
+        (
+            "/message/m1/revoke",
+            r#"{"phone":"120363000@g.us","as_group_status":true}"#,
+        ),
+    ] {
+        let (status, body) = call(&h.app, post_json(path, payload)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path} {payload}");
+        assert_eq!(body["code"], "DEVICE_NOT_READY", "{path} {payload}");
+    }
 }

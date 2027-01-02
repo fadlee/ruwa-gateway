@@ -987,9 +987,11 @@ async fn send_poll_vote(
     }
     let chat = parse_jid(&poll.chat_jid).map_err(WahaError::bad_request)?;
     let creator = parse_jid(&poll.creator_jid).map_err(WahaError::bad_request)?;
+    let secret = crate::wa::sdk::MessageSecret::try_from(poll.secret.as_slice())
+        .map_err(|_| WahaError::unprocessable("poll secret unavailable"))?;
     let res = client
         .polls()
-        .vote_raw(chat, &poll.message_id, &creator, &poll.secret, &votes)
+        .vote_raw(chat, &poll.message_id, &creator, &secret, &votes)
         .await
         .map_err(WahaError::internal)?;
     session.touch();

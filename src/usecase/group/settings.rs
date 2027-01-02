@@ -38,7 +38,7 @@ pub async fn set_photo(
         Some(upload) => {
             let jpeg = media::image::group_photo(&upload.bytes).map_err(ApiError::internal)?;
             groups
-                .set_profile_picture(group, jpeg)
+                .set_profile_picture(group, jpeg.into())
                 .await
                 .map(|r| r.id)
                 .map_err(ApiError::internal)

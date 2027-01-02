@@ -167,16 +167,14 @@ async fn open(
         enc_iv: enc.enc_iv.as_deref()?,
     };
     let creator: Jid = stored.creator_jid.parse().ok()?;
-    let hashes = client
+    let secret = crate::wa::sdk::MessageSecret::try_from(stored.secret.as_slice()).ok()?;
+    let hashes: Vec<Vec<u8>> = client
         .polls()
-        .decrypt_vote_raw(
-            ciphertext,
-            &stored.secret,
-            &stored.message_id,
-            &creator,
-            &m.sender,
-        )
+        .decrypt_vote_raw(ciphertext, &secret, &stored.message_id, &creator, &m.sender)
         .await
-        .ok()?;
+        .ok()?
+        .into_iter()
+        .map(|h| h.as_slice().to_vec())
+        .collect();
     Some(names_for(&stored.option_names(), &hashes))
 }

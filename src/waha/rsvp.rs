@@ -182,16 +182,12 @@ pub fn open_stored(
 ) -> Option<proto::message::EventResponseMessage> {
     let payload = enc.enc_payload.as_deref()?;
     let iv = enc.enc_iv.as_deref()?;
+    let secret = crate::wa::sdk::MessageSecret::try_from(stored.secret.as_slice()).ok()?;
     for c in creators {
         for r in responders {
-            if let Ok(response) = decrypt_event_response_with_secret(
-                payload,
-                iv,
-                &stored.secret,
-                &stored.message_id,
-                c,
-                r,
-            ) {
+            if let Ok(response) =
+                decrypt_event_response_with_secret(payload, iv, &secret, &stored.message_id, c, r)
+            {
                 return Some(response);
             }
         }
